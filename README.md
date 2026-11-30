@@ -8,7 +8,9 @@ A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play li
 <p align="center">
   <img src="docs/images/main-menu.png" alt="The main menu" width="1040">
   <br>
-  <img src="docs/images/gameplay.png" alt="In game: third person view with a cloak and the minimap" width="1040">
+  <img src="docs/images/gameplay.png" alt="In-game" width="1040">
+  <br>
+  <img src="docs/images/gameplay-beta-11_02.png" alt="In-game" width="1040">
 </p>
 
 ## Features
