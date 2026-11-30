@@ -27,9 +27,6 @@ A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play li
 - **Windows, Linux and macOS** on DirectX 12, Vulkan, Metal or OpenGL, plus a
   [web build](docs/WEB.md) with touch controls.
 
-Online-mode account login is not implemented yet, so servers must run in
-offline mode.
-
 ## Download
 
 Ready-made builds for Windows, Linux and macOS are on the
@@ -96,3 +93,7 @@ cargo clippy --locked -p oxide-client --all-targets --no-deps -- -D warnings
 Oxide Client is not affiliated with Mojang or Microsoft. In-game credits for
 contributors, Rei's Minimap, Minecraft and its music are under
 **Options > Oxide Settings > Credits**.
+
+> [!NOTE]
+> Development is AI-assisted, but the final product is reviewed and tested by experienced human programmers.
+
