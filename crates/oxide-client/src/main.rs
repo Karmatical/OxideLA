@@ -70,7 +70,7 @@ struct Options {
     /// Record frame timings and coordinates to a CSV file.
     #[arg(long, value_name = "CSV")]
     frame_log: Option<PathBuf>,
-    /// Run the standard benchmark, write its JSON record here and exit (docs/BENCHMARK.md).
+    /// Run the standard benchmark, write its JSON record here and exit (DocOps docs/BENCHMARK.md).
     #[arg(long, value_name = "JSON", conflicts_with_all = [
         "server", "snapshot", "entity_preview", "import_world", "singleplayer_server",
         "smooth_lighting", "fps", "width", "height", "username",

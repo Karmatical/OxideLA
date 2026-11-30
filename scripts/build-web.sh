@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the browser version into target/web (docs/WEB.md) and, with --serve [port], serves it
+# Builds the browser version into target/web (DocOps docs/WEB.md) and, with --serve [port], serves it
 # on http://127.0.0.1:<port>/ (8080 by default). Needs the wasm32-unknown-unknown target and
 # wasm-bindgen-cli at the wasm-bindgen version in Cargo.lock. No game files are part of the build.
 set -euo pipefail

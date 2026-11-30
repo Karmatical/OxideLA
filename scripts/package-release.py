@@ -218,7 +218,7 @@ def main():
             cwd=stage, env=smoke_env, stdout=subprocess.PIPE)
         archive_hash = sha256(archive)
         (public / "SHA256SUMS.txt").write_text(f"{archive_hash}  {archive.name}\n", encoding="ascii")
-        notes = ROOT / "docs" / "RELEASE_NOTES.md"
+        notes = ROOT / "RELEASE_NOTES.md"
         notes_text = notes.read_text(encoding="utf-8")
         if not (notes_text.startswith(f"# Oxide v{version}\n") or f"Oxide-v{version}-" in notes_text):
             raise ValueError("Release notes version does not match Cargo.toml")

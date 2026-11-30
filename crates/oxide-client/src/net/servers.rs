@@ -15,7 +15,7 @@ pub const SERVER_ICON_SLOTS: usize = 128;
 pub struct Server {
     pub name: String,
     pub address: String,
-    /// The protocol to join with; `None` detects it (see docs/ALPHA_SERVERS.md).
+    /// The protocol to join with; `None` detects it (see DocOps docs/ALPHA_SERVERS.md).
     pub version: Option<crate::protocol::Version>,
 }
 impl Server {

@@ -1,4 +1,4 @@
-# Builds the browser version into target/web (docs/WEB.md) and, with -Serve, serves it on
+# Builds the browser version into target/web (DocOps docs/WEB.md) and, with -Serve, serves it on
 # http://127.0.0.1:<Port>/. Needs the wasm32-unknown-unknown target and wasm-bindgen-cli at
 # the wasm-bindgen version in Cargo.lock. No game files are part of the build.
 [CmdletBinding()]

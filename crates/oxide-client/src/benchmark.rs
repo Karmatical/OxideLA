@@ -1,6 +1,6 @@
 //! Oxide's standard benchmark: one fixed scenario, measured the same way on every
 //! machine, written as a versioned JSON record. The scenario, metric definitions
-//! and schema are in docs/BENCHMARK.md; changing any of them bumps a version here.
+//! and schema are in DocOps docs/BENCHMARK.md; changing any of them bumps a version here.
 //!
 //! The run opens a new native singleplayer world in a temporary folder, from a fixed
 //! world seed and a fixed seed for the world's own randoms, with fixed settings and

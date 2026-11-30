@@ -1,4 +1,4 @@
-# Builds the optimized client and runs Oxide's standard benchmark (docs/BENCHMARK.md).
+# Builds the optimized client and runs Oxide's standard benchmark (DocOps docs/BENCHMARK.md).
 # Each run writes one JSON record; exit code 2 from the client means the record is invalid.
 [CmdletBinding()]
 param(
