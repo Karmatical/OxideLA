@@ -497,6 +497,7 @@ fn atlas_edge_texels_are_full_width() -> Result<()> {
     }
     let atlas = Atlas {
         animations: Vec::new(),
+        missing_textures: false,
         pack_icons: Default::default(),
         colors: Default::default(),
         ui: Default::default(),

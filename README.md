@@ -53,8 +53,12 @@ This opens the main menu. Useful options:
 | `--assets path` | Uses textures from a Beta game folder, JAR or ZIP |
 | `--sounds path` | Uses sounds from a legacy `resources` folder |
 | `--mute` | Turns sound off |
+| `--offline` | Never downloads textures or sounds |
 
-Textures are built in. Sounds and music are not included in the source tree;
+The default textures are not in the source tree either: the client downloads them
+once (about 450 KB) into its data folder and shows them as the "Default" texture pack.
+Without a connection, or with `--offline`, it asks you to add a texture pack instead.
+Sounds and music are not included in the source tree;
 the client looks for them beside the executable and in your existing Minecraft
 installation. If it finds none, it downloads them once (about 26 MB) into its data
 folder, and they play as they arrive.

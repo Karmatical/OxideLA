@@ -168,6 +168,7 @@ impl Gui {
                 | Screen::DeleteServer
                 | Screen::Connecting
                 | Screen::Error
+                | Screen::MissingTextures
                 | Screen::Singleplayer
                 | Screen::CreateWorld
                 | Screen::RenameWorld
@@ -274,6 +275,7 @@ impl Gui {
             Screen::TexturePacks => self.draw_texture_packs(b, w, h),
             // GuiYesNo as GuiSelectWorld asks it.
             Screen::DeleteWorld => self.draw_delete_world(b, w),
+            Screen::MissingTextures => self.draw_missing_textures(b, w, h),
             // GuiStats.
             Screen::Statistics => {
                 self.stats.draw(b, w, h, mouse);
@@ -934,6 +936,38 @@ impl Gui {
                 90.,
                 [1.; 3],
             );
+        }
+    }
+
+    fn draw_missing_textures(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        let middle = (w / 2.).floor();
+        let top = (h / 4.).floor();
+        b.center("Textures missing", middle, top - 30., [1., 1., 85. / 255.]);
+        let reason = if crate::settings::offline() {
+            "Offline mode is on, so the default textures were not downloaded."
+        } else {
+            "The default textures could not be downloaded. Check your internet connection."
+        };
+        let text = format!(
+            "{reason}\nThe game cannot continue until a texture pack is added.\n\
+             Put a Beta 1.7.3 texture pack (.zip) in the texture pack folder, then press Try again."
+        );
+        let mut y = top - 12.;
+        let width = (w - 20.).min(320.);
+        for line in wrap_words(&text, b, width).iter().take(6) {
+            b.center(line, middle, y, [1.; 3]);
+            y += 10.;
+        }
+        // Long paths break after a separator rather than inside a folder name.
+        let separator = std::path::MAIN_SEPARATOR.to_string();
+        let folder = crate::assets::texture_pack_folder()
+            .display()
+            .to_string()
+            .replace(&separator, &format!("{separator} "));
+        for line in wrap_words(&folder, b, width).iter().take(3) {
+            let line = line.replace(&format!("{separator} "), &separator);
+            b.center(&line, middle, y + 2., [160. / 255.; 3]);
+            y += 10.;
         }
     }
 

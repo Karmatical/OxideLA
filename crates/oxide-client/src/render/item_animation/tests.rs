@@ -4,6 +4,11 @@ fn instrument_pixels_match_java() {
     let data: serde_json::Value =
         serde_json::from_str(include_str!("../../../../../data/vanilla-instruments.json")).unwrap();
     let atlas = crate::assets::Atlas::load(None, false).unwrap();
+    // The Java pixels come from the default pack, downloaded on first launch.
+    if atlas.missing_textures {
+        eprintln!("Skipped: the default textures have not been downloaded yet");
+        return;
+    }
     for sample in data["samples"].as_array().unwrap() {
         let mut instruments = Instruments::new(&atlas.ui);
         let kind = sample["kind"].as_u64().unwrap() as usize;
@@ -33,6 +38,11 @@ fn instrument_pixels_match_java() {
 #[test]
 fn instruments_follow_spawn_and_time() {
     let atlas = crate::assets::Atlas::load(None, false).unwrap();
+    // The Java pixels come from the default pack, downloaded on first launch.
+    if atlas.missing_textures {
+        eprintln!("Skipped: the default textures have not been downloaded yet");
+        return;
+    }
     let mut a = Instruments::new(&atlas.ui);
     let mut b = Instruments::new(&atlas.ui);
     let mut first = None;

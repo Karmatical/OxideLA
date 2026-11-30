@@ -134,11 +134,12 @@ Manual Linux data: $XDG_DATA_HOME/oxide-client or ~/.local/share/oxide-client
 Existing HydraClient/hydra-client data folders and HYDRA_HOME are still used.
 Do not move old saves automatically: back them up before migrating installations.
 
-Textures and the Oxide logo are embedded. Sounds, music and records are bundled
+The Oxide logo is embedded. The default textures are downloaded into the data
+folder on first launch (assets/textures.zip); with no internet connection or with
+--offline, add a texture pack instead. Sounds, music and records are bundled
 in audio/resources beside the executable and load automatically. Leave the
 launcher's sound path empty to use this bundle; a custom path overrides it.
 RESOURCE_MANIFEST.json records the bundled file hashes. Extract the entire archive.
-This development build embeds Beta textures; custom replacement art remains outstanding.
 Not affiliated with Mojang or Microsoft.
 """
 
@@ -198,7 +199,6 @@ def main():
         resource_manifest = {
             "sourceArchiveSha256": resource_spec["sha256"],
             "audioFiles": resource_hashes,
-            "embeddedTexturesSha256": sha256(ROOT / "assets/textures.zip"),
             "embeddedOxideLogoSha256": sha256(ROOT / "assets/oxide-logo.png"),
         }
         manifest = stage / "RESOURCE_MANIFEST.json"

@@ -33,6 +33,8 @@ web-time = "1.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# SHA-256 of the downloaded default textures; already built for rustls.
+ring = "0.17"
 arboard = { version = "3.7.0", default-features = false }
 
 # Controllers (src/app/gamepad.rs).

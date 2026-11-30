@@ -20,6 +20,7 @@ fn extrusion_sizes_survive_overrides() -> Result<()> {
 }
 
 use super::*;
+use std::io::Cursor;
 fn synthetic_zip(path: &Path, files: &[(&str, Vec<u8>)]) -> Result<()> {
     use std::io::Write;
     let mut writer = zip::ZipWriter::new(File::create(path)?);
@@ -132,7 +133,7 @@ fn font_metrics_use_blue_channel() -> Result<()> {
 fn packs_overlay_and_restore_default() -> Result<()> {
     let root = test_root("resources")?;
     let path = root.join("partial.zip");
-    let base = Atlas::embedded()?;
+    let base = Atlas::preview();
     let blue = RgbaImage::from_pixel(512, 512, Rgba([0, 0, 255, 255]));
     let mut pack_font = RgbaImage::new(512, 512);
     // A black, opaque HD glyph must contribute to the advance width.
@@ -221,10 +222,13 @@ fn config_found_from_any_launch_dir() -> Result<()> {
 }
 
 #[test]
-fn embedded_textures_are_complete() -> Result<()> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(
-        include_bytes!("../../../../assets/textures.zip").as_slice(),
-    ))?;
+fn default_textures_are_complete() -> Result<()> {
+    // The default pack is downloaded on first launch, not kept in the repository.
+    if !default_textures::ready() {
+        eprintln!("Skipped: the default textures have not been downloaded yet");
+        return Ok(());
+    }
+    let mut archive = zip::ZipArchive::new(File::open(default_textures::zip_path())?)?;
     for name in [
         "terrain.png",
         "misc/grasscolor.png",
@@ -239,9 +243,10 @@ fn embedded_textures_are_complete() -> Result<()> {
             "Missing {name}"
         );
     }
-    let atlas = Atlas::embedded()?;
+    let atlas = Atlas::default_pack()?;
+    assert!(!atlas.missing_textures);
     assert_eq!(atlas.pixels.dimensions(), (256, 256));
-    assert!(atlas.source.starts_with("embedded"));
+    assert!(atlas.source.starts_with("default"));
     assert!(atlas.colors.grass.is_some() && atlas.colors.foliage.is_some());
     assert_ne!(atlas.pixels, Atlas::preview().pixels);
     assert!(
@@ -252,7 +257,56 @@ fn embedded_textures_are_complete() -> Result<()> {
             .filter(|(i, _)| !matches!(SKIN_FILES[*i], "art/kz.png" | "particles.png"))
             .all(|(_, s)| s.dimensions() == atlas.skins[0].dimensions())
     );
-    assert!(atlas.ui.glyph_widths.iter().any(|w| *w != 6));
+    assert_ne!(atlas.ui.glyph_widths, Atlas::preview().ui.glyph_widths);
+    Ok(())
+}
+
+#[test]
+fn fallback_font_and_buttons_are_drawn() {
+    let ui = UiAssets::default();
+    let ink = |code: u32| {
+        (0..16).any(|y| {
+            (0..16).any(|x| ui.layers[3].get_pixel(code % 16 * 16 + x, code / 16 * 16 + y)[3] > 0)
+        })
+    };
+    assert!((33..127).all(ink), "every printable ASCII glyph has ink");
+    assert!(!ink(32));
+    assert_eq!(ui.glyph_widths[b'A' as usize], 6);
+    assert_eq!(ui.glyph_widths[b'i' as usize], 2);
+    assert_eq!(ui.glyph_widths[b' ' as usize], 4);
+    for top in [46, 66, 86] {
+        assert_eq!(ui.layers[0].get_pixel(100, top + 10)[3], 255);
+    }
+}
+
+#[test]
+fn missing_default_pack_is_not_listed() -> Result<()> {
+    let root = test_root("missing-default")?;
+    synthetic_zip(
+        &root.join("full.zip"),
+        &[("terrain.png", png(&RgbaImage::new(256, 256))?)],
+    )?;
+    synthetic_zip(&root.join("partial.zip"), &[])?;
+    let mut missing = Atlas::preview();
+    missing.missing_textures = true;
+    let packs = scan_texture_packs(vec![root.clone()], &missing, &[]);
+    assert_eq!(
+        packs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["full.zip", "partial.zip"]
+    );
+    assert!(pack_has_terrain(&root.join("full.zip")));
+    assert!(!pack_has_terrain(&root.join("partial.zip")));
+    let restored = missing.clone().with_pack(&root.join("full.zip"))?;
+    assert!(!restored.missing_textures);
+    assert!(
+        missing
+            .with_pack(&root.join("partial.zip"))?
+            .missing_textures
+    );
+    let packs = scan_texture_packs(vec![root.clone()], &Atlas::preview(), &[]);
+    assert_eq!(packs[0].name, "Default");
+    assert_eq!(packs[0].description[0], "The default look of Minecraft");
+    fs::remove_dir_all(root)?;
     Ok(())
 }
 
@@ -263,10 +317,11 @@ fn terrain_override_keeps_font_and_skins() -> Result<()> {
     let result = Atlas::from_path(&path);
     fs::remove_file(&path)?;
     let atlas = result?;
-    let embedded = Atlas::embedded()?;
+    let base = Atlas::base();
     assert_eq!(atlas.pixels.get_pixel(0, 0), &Rgba([9, 8, 7, 255]));
-    assert_eq!(atlas.ui.layers[3], embedded.ui.layers[3]);
-    assert_eq!(atlas.skins[0], embedded.skins[0]);
+    assert!(!atlas.missing_textures);
+    assert_eq!(atlas.ui.layers[3], base.ui.layers[3]);
+    assert_eq!(atlas.skins[0], base.skins[0]);
     Ok(())
 }
 

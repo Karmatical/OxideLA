@@ -93,9 +93,12 @@ struct Options {
     /// Player name, supplied at launch; menus never edit it.
     #[arg(long, default_value = "Oxide_Explorer", value_parser = parse_username)]
     username: String,
-    /// Override embedded textures with a Beta directory, JAR, ZIP, or terrain.png.
+    /// Override the default textures with a Beta directory, JAR, ZIP, or terrain.png.
     #[arg(long)]
     assets: Option<PathBuf>,
+    /// Never download anything: the default textures and sounds must already be present.
+    #[arg(long)]
+    offline: bool,
     /// Use development colors without loading game assets.
     #[arg(long)]
     preview_colors: bool,
@@ -177,6 +180,22 @@ fn main() -> Result<()> {
     // Before the first mesh: signs bake display light.
     lighting::set_display_gamma(saved.gamma);
     hud::set_gui_scale(saved.gui_scale);
+    settings::set_offline(options.offline);
+    // The "Default" texture pack lives in the data folder, fetched on first launch.
+    #[cfg(not(target_arch = "wasm32"))]
+    let texture_problem = if options.preview_colors {
+        String::new()
+    } else {
+        match assets::default_textures::ensure(options.offline) {
+            Ok(()) => String::new(),
+            Err(error) => {
+                eprintln!("Default textures unavailable: {error:#}");
+                format!("{error:#}")
+            }
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let texture_problem = String::new();
     #[cfg(not(target_arch = "wasm32"))]
     let base_atlas = Atlas::load(options.assets.as_deref(), options.preview_colors)?;
     #[cfg(target_arch = "wasm32")]
@@ -196,6 +215,14 @@ fn main() -> Result<()> {
             }
         }
     };
+    // Only the title screen can wait for the player to add a pack.
+    if atlas.missing_textures && (!main_menu || benchmark.is_some()) {
+        anyhow::bail!(
+            "No textures are available ({texture_problem}). Add a Beta 1.7.3 texture pack to {} \
+             or pass --assets.",
+            assets::texture_pack_folder().display()
+        );
+    }
     mesh::set_opaque_tiles(atlas.opaque_tiles());
     println!(
         "Textures: {} ({}x{})",
@@ -447,6 +474,10 @@ fn main() -> Result<()> {
         minimap_palette: minimap::Palette::from_atlas(&atlas.pixels),
         gui: {
             let mut gui = gui::Gui::new(main_menu);
+            if atlas.missing_textures {
+                gui.screen = gui::Screen::MissingTextures;
+                gui.textures_problem = texture_problem;
+            }
             gui.startup_graphics_backend = saved.graphics_backend;
             gui.startup_integrated_gpu = saved.prefer_integrated_gpu;
             gui.active_mesh_threads = chunk_stream.as_ref().map(|_| saved.mesh_threads);

@@ -1793,3 +1793,35 @@ fn item_browser_screens(atlas: &Atlas, folder: &str) -> Result<()> {
     menu(&gui, [0.; 2], "tab-order")?;
     Ok(())
 }
+
+#[test]
+#[ignore = "GPU: the missing-textures screen drawn with only the built-in fallbacks"]
+fn missing_textures_screen_is_readable() -> Result<()> {
+    use crate::gui::{Gui, Screen};
+    let mut atlas = Atlas::load(None, true)?;
+    atlas.missing_textures = true;
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.update_camera(&Camera::new(&crate::terrain::Terrain::empty()));
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::MissingTextures;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots");
+    std::fs::create_dir_all(&dir)?;
+    for (name, mouse) in [
+        ("missing-textures", [0.; 2]),
+        ("missing-textures-hover", [427., 380.]),
+    ] {
+        renderer.replace_ui(&gui.build(size, mouse, &atlas.ui.glyph_widths, None), true);
+        let pixels = renderer.capture_image()?;
+        // White text and the grey buttons must both show without any game textures.
+        assert!(
+            pixels
+                .pixels()
+                .filter(|p| p[0] > 240 && p[1] > 240 && p[2] > 240)
+                .count()
+                > 500
+        );
+        pixels.save(dir.join(format!("{name}.png")))?;
+    }
+    Ok(())
+}

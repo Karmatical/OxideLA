@@ -76,6 +76,7 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
             true,
             Action::Main,
         ),
+        Screen::MissingTextures => missing_textures_buttons(&mut add, w, h),
         Screen::Pause => pause_buttons(gui, &mut add, w, h),
         Screen::Options
         | Screen::VideoSettings
@@ -819,6 +820,24 @@ fn texture_packs_buttons(add: &mut Add<'_>, w: f32, h: f32) {
         true,
         Action::PackDone,
     );
+}
+
+/// Nothing here leads into the game: only a texture pack (or the download) lets it continue.
+fn missing_textures_buttons(add: &mut Add<'_>, w: f32, h: f32) {
+    let (x, y) = (w / 2. - 100., (h / 4.).floor() + 96.);
+    add(
+        [x, y, 200., 20.],
+        "Open texture pack folder",
+        true,
+        Action::OpenPackFolder,
+    );
+    add(
+        [x, y + 24., 200., 20.],
+        "Try again",
+        true,
+        Action::RetryTextures,
+    );
+    add([x, y + 48., 200., 20.], "Quit game", true, Action::Quit);
 }
 
 fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {

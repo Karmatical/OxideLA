@@ -135,8 +135,12 @@ procedural animation, with explicit tile overrides taking precedence.
 Texture changes replace GPU resources/bindings on the existing device and window
 surface. UI array layers retain the largest loaded resolution, and shader lookups
 and instrument uploads use that size. Local installation assets and Java references
-are read only. `assets/textures.zip` temporarily bundles Beta PNGs for development;
-replace it with custom art for release. Game JARs are not included.
+are read only. The "Default" texture pack is not in the repository: the client
+downloads `textures.zip` and `textures.json` from os-mc.net into `assets/` in the data
+folder on first launch, checks the zip against the manifest's `bundle_sha256`, and reuses
+that copy afterwards without the network. With no copy and no connection (or with
+`--offline`), the title screen is replaced by a missing-textures screen until a texture
+pack with `terrain.png` is added. Game JARs are not included.
 
 See [performance acceptance](PERFORMANCE_ACCEPTANCE.md) for entity culling before
 mesh construction, network cancellation/teardown, regression worlds and the

@@ -52,6 +52,8 @@ pub enum Screen {
     Sleep,
     Sign,
     Error,
+    /// The default texture pack is missing and nothing replaced it: the game waits for a pack.
+    MissingTextures,
     /// LoadingScreenRenderer while singleplayer builds the terrain after a portal.
     Travelling,
     /// HowManyItems' GuiOptionsHMI, GuiControlsHMI and GuiTabOrder.
@@ -177,6 +179,8 @@ pub enum Action {
     TexturePacks,
     PackDone,
     OpenPackFolder,
+    /// The missing-textures screen: download the default pack again, then look for added packs.
+    RetryTextures,
     Singleplayer,
     ImportWorld,
     CreateWorld,
@@ -279,6 +283,8 @@ pub struct Gui {
     /// The world behind the pause menu is this client's own, not a server's.
     pub own_world: bool,
     pub settings_error: String,
+    /// Why the default textures are missing, for the missing-textures screen.
+    pub textures_problem: String,
     pub login_server: String,
     pub login_username: String,
     pub login_saved: bool,
@@ -446,6 +452,7 @@ impl Gui {
             map: crate::menus::Map::new([false; 16]),
             own_world: false,
             settings_error: String::new(),
+            textures_problem: String::new(),
             login_server: String::new(),
             login_username: String::new(),
             login_saved: false,
@@ -559,20 +566,7 @@ fn chat_alpha(age: f32, open: bool) -> u8 {
 }
 fn menu_splash() -> String {
     #[cfg(not(target_arch = "wasm32"))]
-    let text = {
-        use std::io::Read;
-        let mut text = include_str!("../../../../assets/title-splashes.txt").to_owned();
-        if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(
-            include_bytes!("../../../../assets/textures.zip").as_slice(),
-        )) && let Ok(mut file) = archive.by_name("title/splashes.txt")
-        {
-            let mut bundled = String::new();
-            if file.read_to_string(&mut bundled).is_ok() {
-                text = bundled;
-            }
-        }
-        text
-    };
+    let text = include_str!("../../../../assets/title-splashes.txt").to_owned();
     // The web build embeds no game text; the splashes come from the player's jar.
     #[cfg(target_arch = "wasm32")]
     let text = crate::assets::jar_splashes();

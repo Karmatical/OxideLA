@@ -148,6 +148,14 @@ impl ApplicationHandler for App {
         {
             self.items.viewer = None;
         }
+        // A pack dropped into the folder lets the missing-textures screen continue by itself.
+        if self.gui.screen == gui::Screen::MissingTextures
+            && self.last_pack_scan.elapsed() >= Duration::from_secs(1)
+            && let Err(error) = self.retry_textures(false)
+        {
+            self.gui.settings_error = format!("Could not load pack: {error:#}");
+            self.last_pack_scan = Instant::now();
+        }
         if self.gui.screen == gui::Screen::TexturePacks
             && self.last_pack_scan.elapsed() >= Duration::from_secs(1)
             && let Err(error) = self.refresh_texture_packs()
