@@ -341,3 +341,9 @@ fn multimc_mod_order_skips_disabled() {
         ]
     );
 }
+
+#[test]
+fn pack_text_reads_windows_section_signs() {
+    assert_eq!(pack_text(b"\xa73Blue \xa7rplain"), "§3Blue §rplain");
+    assert_eq!(pack_text("§eUTF-8 é".as_bytes()), "§eUTF-8 é");
+}

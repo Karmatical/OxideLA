@@ -26,6 +26,18 @@ have none. `--preview-colors` explicitly selects the diagnostic palette. Tests t
 compare against the real textures are skipped until the default pack has been
 downloaded once (run the client, or point `OXIDE_HOME` at a data folder that has it).
 
+## Bundled texture packs
+
+`texturepacks/` holds packs embedded in the executable by
+`crates/oxide-client/src/assets/bundled_packs.rs`. They are always listed right after
+Default in the Texture Packs screen, and selecting one copies it into the texture pack
+folder. To add one, put its ZIP here, declare a `BundledPack` for it in `bundled_packs.rs`
+and add it to `ALL`; only bundle packs whose authors allow redistribution.
+
+- `texturepacks/legacypack.zip`: Legacypack 2026 (32x) by SpaceFrontier, redistributed
+  with the author's permission (`redistribution.txt` in the archive). The missing-textures
+  screen's "Use LegacyPack" button selects it, so the game can start with no connection.
+
 ## Other files
 
 Release audio is packaged separately under `audio/resources` beside the executable.

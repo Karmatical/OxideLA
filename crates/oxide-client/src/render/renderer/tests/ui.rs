@@ -1809,7 +1809,8 @@ fn missing_textures_screen_is_readable() -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     for (name, mouse) in [
         ("missing-textures", [0.; 2]),
-        ("missing-textures-hover", [427., 380.]),
+        ("missing-textures-hover", [427., 330.]),
+        ("missing-textures-hover-quit", [427., 430.]),
     ] {
         renderer.replace_ui(&gui.build(size, mouse, &atlas.ui.glyph_widths, None), true);
         let pixels = renderer.capture_image()?;

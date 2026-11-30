@@ -173,6 +173,13 @@ fn credits_buttons(add: &mut Add<'_>, w: f32, h: f32) {
             Action::OpenCredit(url),
         );
     }
+    // Below the contributors, with the other third-party credits; wider, for its long URL.
+    add(
+        [x - 145., 132., 290., 25.],
+        "Legacypack by SpaceFrontier",
+        true,
+        Action::OpenCredit("https://modrinth.com/resourcepack/legacypack"),
+    );
     add(
         [x - 100., h - 40., 200., 20.],
         "Done",
@@ -824,20 +831,27 @@ fn texture_packs_buttons(add: &mut Add<'_>, w: f32, h: f32) {
 
 /// Nothing here leads into the game: only a texture pack (or the download) lets it continue.
 fn missing_textures_buttons(add: &mut Add<'_>, w: f32, h: f32) {
-    let (x, y) = (w / 2. - 100., (h / 4.).floor() + 96.);
+    let (x, y) = (w / 2. - 100., (h / 4.).floor() + 90.);
+    // Taller than the rest: two lines of colored text (`draw_two_line_button`).
     add(
-        [x, y, 200., 20.],
-        "Open texture pack folder",
+        [x, y, 200., 30.],
+        "Use LegacyPack\nby SpaceFrontier",
+        true,
+        Action::UseLegacyPack,
+    );
+    add(
+        [x, y + 34., 98., 20.],
+        "Open folder",
         true,
         Action::OpenPackFolder,
     );
     add(
-        [x, y + 24., 200., 20.],
+        [x + 102., y + 34., 98., 20.],
         "Try again",
         true,
         Action::RetryTextures,
     );
-    add([x, y + 48., 200., 20.], "Quit game", true, Action::Quit);
+    add([x, y + 58., 200., 20.], "Quit game", true, Action::Quit);
 }
 
 fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {

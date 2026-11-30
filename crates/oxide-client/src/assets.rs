@@ -10,6 +10,8 @@ use image::{Rgba, RgbaImage};
 use serde_json::Value;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod bundled_packs;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod default_textures;
 
 #[derive(Clone)]
@@ -951,7 +953,13 @@ fn pack_text(bytes: &[u8]) -> String {
             }
         }
     }
-    String::from_utf8_lossy(bytes).into_owned()
+    // Elsewhere the default charset is UTF-8, but packs were written on Windows: a single
+    // 0xA7 byte is § in cp1252, and Java's lossy decoding would leave its code letter showing.
+    // Text that is not UTF-8 is read as Latin-1, which agrees with cp1252 on §.
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => bytes.iter().map(|&byte| char::from(byte)).collect(),
+    }
 }
 
 /// Metadata is cached by the same filename/length/modification-time identity as Beta.
@@ -986,6 +994,17 @@ impl TexturePack {
         stamp: Option<(u64, std::time::SystemTime)>,
         fallback: &RgbaImage,
     ) -> Self {
+        let file = File::open(&path).ok();
+        Self::from_archive(path, stamp, fallback, file)
+    }
+    /// A pack named after `path` whose pack.txt and pack.png come from `archive`, which
+    /// need not be the file at `path` (bundled packs are read from memory).
+    fn from_archive(
+        path: PathBuf,
+        stamp: Option<(u64, std::time::SystemTime)>,
+        fallback: &RgbaImage,
+        archive: Option<impl Read + Seek>,
+    ) -> Self {
         let mut pack = Self {
             name: path
                 .file_name()
@@ -997,8 +1016,8 @@ impl TexturePack {
             thumbnail: fallback.clone(),
             stamp,
         };
-        if let Ok(file) = File::open(path)
-            && let Ok(mut archive) = zip::ZipArchive::new(file)
+        if let Some(reader) = archive
+            && let Ok(mut archive) = zip::ZipArchive::new(reader)
         {
             if let Ok(mut entry) = archive.by_name("pack.txt") {
                 let mut bytes = Vec::new();
@@ -1061,7 +1080,11 @@ pub fn texture_packs(
             roots.push(dir.join("texturepacks"));
         }
     }
-    Ok(scan_texture_packs(roots, atlas, previous))
+    #[allow(unused_mut)]
+    let mut packs = scan_texture_packs(roots, atlas, previous);
+    #[cfg(not(target_arch = "wasm32"))]
+    bundled_packs::pin(&mut packs, atlas, previous);
+    Ok(packs)
 }
 
 fn scan_texture_packs(

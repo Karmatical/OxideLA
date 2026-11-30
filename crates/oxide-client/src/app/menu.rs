@@ -243,11 +243,38 @@ impl App {
     pub(super) fn retry_textures(&mut self, _download: bool) -> Result<bool> {
         Ok(false)
     }
+    /// Select a bundled pack (installing it) and leave the missing-textures screen.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn use_bundled_pack(&mut self, bundled: &assets::bundled_packs::BundledPack) -> Result<()> {
+        let path = bundled.path();
+        self.refresh_texture_packs()?;
+        let index = self
+            .gui
+            .packs
+            .iter()
+            .position(|pack| pack.path.as_deref() == Some(path.as_path()))
+            .with_context(|| format!("{} is not in the texture pack list", bundled.name))?;
+        self.select_texture_pack(index)?;
+        anyhow::ensure!(
+            !self.atlas.missing_textures,
+            "{} could not be loaded",
+            bundled.name
+        );
+        self.gui.textures_problem.clear();
+        self.gui.settings_error.clear();
+        self.gui.screen = gui::Screen::Main;
+        Ok(())
+    }
     fn select_texture_pack(&mut self, selected: usize) -> Result<()> {
         let Some(pack) = self.gui.packs.get(selected) else {
             return Ok(());
         };
         let path = pack.path.clone();
+        // Bundled packs are listed before they are installed.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(bundled) = path.as_deref().and_then(assets::bundled_packs::find) {
+            bundled.install()?;
+        }
         let atlas = if let Some(path) = &path {
             self.base_atlas.clone().with_pack(path)?
         } else {
@@ -674,6 +701,10 @@ impl App {
                     );
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::UseLegacyPack => self.use_bundled_pack(&assets::bundled_packs::LEGACYPACK)?,
+            #[cfg(target_arch = "wasm32")]
+            Action::UseLegacyPack => {}
             Action::PackDone => {
                 self.select_texture_pack(self.gui.selected.unwrap_or(0))?;
                 self.gui.close_texture_packs();

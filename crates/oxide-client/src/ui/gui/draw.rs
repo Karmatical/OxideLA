@@ -417,9 +417,10 @@ impl Gui {
         let x = w / 2.;
         b.center("Credits", x, 16., [1.; 3]);
         b.center("Oxide Client contributors", x, 33., [1., 0.85, 0.45]);
-        b.center("Rei's Minimap by ReiFNSK", x, 137., [1.; 3]);
-        b.center("Minecraft Beta 1.7.3 by Mojang", x, 159., [1.; 3]);
-        b.center("Music by C418", x, 172., [1.; 3]);
+        // The Legacypack credit link sits at 132..157.
+        b.center("Rei's Minimap by ReiFNSK", x, 163., [1.; 3]);
+        b.center("Minecraft Beta 1.7.3 by Mojang", x, 175., [1.; 3]);
+        b.center("Music by C418", x, 187., [1.; 3]);
     }
 
     fn draw_server_list(&self, b: &mut Builder<'_>, w: f32, h: f32) {
@@ -1048,6 +1049,8 @@ impl Gui {
                 b.center(&fit(url, b, width - 8.), center, y + 14., [0.78; 3]);
             } else if self.screen.minimap_settings().is_some() {
                 draw_minimap_button(b, &button, mouse);
+            } else if button.label.contains('\n') {
+                draw_two_line_button(b, &button, mouse);
             } else {
                 draw_button(b, &button, mouse, slider, self.server_expanded);
             }
