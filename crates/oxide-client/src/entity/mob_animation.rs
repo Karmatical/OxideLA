@@ -1,0 +1,159 @@
+//! Client-side visual state from EntitySlime/EntitySquid, advanced at 20 Hz.
+use glam::DVec3;
+
+#[derive(Default)]
+pub struct MobAnimation {
+    previous_squish: f32,
+    squish: f32,
+    grounded: Option<bool>,
+    phase: f32,
+    rotation_speed: f32,
+    previous_tentacle: f32,
+    tentacle: f32,
+    previous_pitch: f32,
+    pitch: f32,
+    previous_roll: f32,
+    roll: f32,
+    /// EntityCreeper.lastActiveTime and timeSinceIgnited.
+    previous_fuse: f32,
+    fuse: f32,
+    /// EntityWolf's head tilt (field_25054_c, field_25048_b), its shake (prevTimeWolfIsShaking,
+    /// timeWolfIsShaking), isWolfShaking (wet, so drawn darker) and field_25052_g (shaking).
+    previous_interest: f32,
+    interest: f32,
+    previous_shake: f32,
+    shake: f32,
+    wet: bool,
+    shaking: bool,
+}
+impl MobAnimation {
+    pub fn tick(&mut self, kind: u8, delta: DVec3, wet: bool, grounded: bool, seed: f32) {
+        if kind == 55 {
+            self.previous_squish = self.squish;
+            if let Some(was_grounded) = self.grounded {
+                if grounded && !was_grounded {
+                    self.squish = -0.5;
+                }
+                if !grounded && was_grounded && delta.y > 0. {
+                    self.squish = 1.;
+                }
+            }
+            self.grounded = Some(grounded);
+            self.squish *= 0.6;
+        } else if kind == 94 {
+            self.previous_tentacle = self.tentacle;
+            self.previous_pitch = self.pitch;
+            self.previous_roll = self.roll;
+            // The original chooses a per-entity random rate between .1 and .2.
+            let rate = 0.2 / (1. + seed / std::f32::consts::TAU);
+            self.phase = (self.phase + rate).rem_euclid(std::f32::consts::TAU);
+            if wet {
+                if self.phase < std::f32::consts::PI {
+                    let fraction = self.phase / std::f32::consts::PI;
+                    self.tentacle =
+                        crate::entities::animation_sin(fraction * fraction * std::f32::consts::PI)
+                            * std::f32::consts::FRAC_PI_4;
+                    if fraction > 0.75 {
+                        self.rotation_speed = 1.;
+                    } else {
+                        self.rotation_speed *= 0.8;
+                    }
+                } else {
+                    self.tentacle = 0.;
+                    self.rotation_speed *= 0.99;
+                }
+                self.roll += std::f32::consts::PI * self.rotation_speed * 1.5;
+                let target = -(delta.x.hypot(delta.z).atan2(delta.y) as f32).to_degrees();
+                self.pitch += (target - self.pitch) * 0.1;
+            } else {
+                self.tentacle =
+                    crate::entities::animation_sin(self.phase).abs() * std::f32::consts::FRAC_PI_4;
+                self.pitch += (-90. - self.pitch) * 0.02;
+            }
+        }
+    }
+    /// EntityCreeper.onUpdate on a multiplayer client: the fuse follows DataWatcher 16 (1 while
+    /// swelling, -1 not), from 0 to 30.
+    pub fn tick_fuse(&mut self, state: i8) {
+        self.previous_fuse = self.fuse;
+        self.fuse = (self.fuse + f32::from(state)).clamp(0., 30.);
+    }
+    /// Native singleplayer: the world's fuse, once a tick.
+    pub fn mirror_fuse(&mut self, fuse: i32) {
+        self.previous_fuse = self.fuse;
+        self.fuse = fuse as f32;
+    }
+    /// EntityCreeper.setCreeperFlashTime: how far along the fuse is, of its 28 ticks.
+    pub fn flash(&self, partial: f32) -> f32 {
+        (self.previous_fuse + (self.fuse - self.previous_fuse) * partial) / 28.
+    }
+    /// EntityWolf.onUpdate on a multiplayer client: it has no target, so no interest; once
+    /// dry, a shake the server started (status 8) runs for two seconds.
+    pub fn tick_wolf(&mut self, wet: bool) {
+        self.tilt(false);
+        if wet {
+            self.wet = true;
+            self.shaking = false;
+            (self.previous_shake, self.shake) = (0., 0.);
+        } else if self.shaking {
+            self.previous_shake = self.shake;
+            self.shake += 0.05;
+            if self.previous_shake >= 2. {
+                (self.wet, self.shaking) = (false, false);
+                (self.previous_shake, self.shake) = (0., 0.);
+            }
+        }
+    }
+    /// EntityWolf.handleHealthUpdate(8).
+    pub fn start_shake(&mut self) {
+        self.shaking = true;
+        (self.previous_shake, self.shake) = (0., 0.);
+    }
+    /// Native singleplayer: the world wolf's interest, shake times and wetness, once a tick.
+    pub fn mirror_wolf(&mut self, interested: bool, shake: (f32, f32), wet: bool) {
+        self.tilt(interested);
+        (self.previous_shake, self.shake) = shake;
+        self.wet = wet;
+    }
+    fn tilt(&mut self, interested: bool) {
+        self.previous_interest = self.interest;
+        self.interest += (f32::from(u8::from(interested)) - self.interest) * 0.4;
+    }
+    /// EntityWolf.getInterestedAngle.
+    pub fn interest_angle(&self, partial: f32) -> f32 {
+        let interest = self.previous_interest + (self.interest - self.previous_interest) * partial;
+        interest * 0.15 * std::f32::consts::PI
+    }
+    /// EntityWolf.getShakeAngle: how far a part `offset` behind the head sways in the shake.
+    pub fn shake_angle(&self, partial: f32, offset: f32) -> f32 {
+        use std::f32::consts::PI;
+        let time = self.previous_shake + (self.shake - self.previous_shake) * partial;
+        let t = ((time + offset) / 1.8).clamp(0., 1.);
+        crate::lighting::java_sin(t * PI) * crate::lighting::java_sin(t * PI * 11.) * 0.15 * PI
+    }
+    /// EntityWolf.getShadingWhileShaking, while it's wet.
+    pub fn wolf_shade(&self, partial: f32) -> Option<f32> {
+        let time = self.previous_shake + (self.shake - self.previous_shake) * partial;
+        self.wet.then_some(0.75 + time / 2. * 0.25)
+    }
+    /// Native singleplayer: the world's own values on the last two ticks.
+    pub fn mirror(&mut self, squish: (f32, f32), squid: [(f32, f32); 3]) {
+        (self.previous_squish, self.squish) = squish;
+        (self.previous_tentacle, self.tentacle) = squid[0];
+        (self.previous_pitch, self.pitch) = squid[1];
+        (self.previous_roll, self.roll) = squid[2];
+    }
+    pub fn squish(&self, partial: f32) -> f32 {
+        self.previous_squish + (self.squish - self.previous_squish) * partial
+    }
+    pub fn squid(&self, partial: f32) -> [f32; 3] {
+        [
+            self.previous_tentacle + (self.tentacle - self.previous_tentacle) * partial,
+            (self.previous_pitch + (self.pitch - self.previous_pitch) * partial).to_radians(),
+            (self.previous_roll + (self.roll - self.previous_roll) * partial).to_radians(),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests;

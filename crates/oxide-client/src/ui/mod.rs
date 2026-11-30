@@ -1,0 +1,12 @@
+//! Menus, the HUD, the debug overlay, the minimap and text input helpers.
+
+pub mod chat_links;
+pub mod clipboard;
+pub mod debug_overlay;
+pub mod gui;
+pub mod hud;
+pub mod item_browser;
+pub mod key_names;
+pub mod menus;
+pub mod minimap;
+pub mod recipe_viewer;

@@ -1,0 +1,954 @@
+use std::{
+    fs,
+    fs::File,
+    io::{Cursor, Read, Seek},
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use image::{Rgba, RgbaImage};
+use serde_json::Value;
+
+#[derive(Clone)]
+pub struct Atlas {
+    pub colors: crate::biome::ColorMaps,
+    pub pixels: RgbaImage,
+    pub source: String,
+    pub skins: Vec<RgbaImage>,
+    pub ui: UiAssets,
+    pub pack_icons: [RgbaImage; 2],
+    pub animations: Vec<crate::texture_animation::PackAnimation>,
+}
+
+pub(crate) const UI_FILES: [&str; 23] = [
+    "gui/gui.png",
+    "gui/icons.png",
+    "gui/items.png",
+    "font/default.png",
+    "gui/background.png",
+    "title/mclogo.png",
+    "gui/inventory.png",
+    "gui/container.png",
+    "gui/crafting.png",
+    "gui/furnace.png",
+    "gui/trap.png",
+    "environment/clouds.png",
+    "environment/rain.png",
+    "misc/dial.png",
+    "misc/shadow.png",
+    "misc/water.png",
+    "environment/snow.png",
+    "terrain/sun.png",
+    "terrain/moon.png",
+    "achievement/bg.png",
+    "gui/slot.png",
+    "misc/vignette.png",
+    "misc/pumpkinblur.png",
+];
+
+#[derive(Clone)]
+pub struct UiAssets {
+    /// Native sizes before array layers are resized to a common square.
+    pub item_size: [u32; 2],
+    pub cloud_size: [u32; 2],
+    pub layers: Vec<RgbaImage>,
+    pub glyph_widths: [u8; 256],
+    pub instrument_source: Option<Box<[RgbaImage; 2]>>,
+}
+
+impl Default for UiAssets {
+    fn default() -> Self {
+        // Original fallback sprites keep the HUD usable without game resources.
+        let mut layers = vec![RgbaImage::new(256, 256); UI_FILES.len()];
+        // Custom title art has its own layer; resource packs still replace mclogo independently.
+        let oxide = image::load_from_memory(include_bytes!("../../../assets/oxide-logo.png"))
+            .expect("built-in Oxide logo must be a valid PNG")
+            .to_rgba8();
+        layers.push(image::imageops::resize(
+            &oxide,
+            256,
+            256,
+            image::imageops::FilterType::Nearest,
+        ));
+        for slot in 0..9 {
+            for y in 0..22 {
+                for x in 0..20 {
+                    let edge = x < 2 || y < 2 || x >= 18 || y >= 20;
+                    layers[0].put_pixel(
+                        slot * 20 + x,
+                        y,
+                        Rgba(if edge {
+                            [100, 100, 100, 255]
+                        } else {
+                            [20, 20, 20, 200]
+                        }),
+                    );
+                }
+            }
+        }
+        for y in 0..22 {
+            for x in 0..24 {
+                if x < 2 || y < 2 || x >= 22 || y >= 20 {
+                    layers[0].put_pixel(x, y + 22, Rgba([235, 235, 235, 255]));
+                }
+            }
+        }
+        let heart = [
+            ".##.##..", "#######.", "#######.", ".#####..", "..###...", "...#....",
+        ];
+        for (u, color, half) in [
+            (16, [45, 20, 20, 255], false),
+            (25, [255, 230, 230, 255], false),
+            (52, [230, 30, 45, 255], false),
+            (61, [230, 30, 45, 255], true),
+            (70, [255, 200, 200, 255], false),
+            (79, [255, 200, 200, 255], true),
+        ] {
+            for (y, row) in heart.iter().enumerate() {
+                for (x, pixel) in row.bytes().enumerate() {
+                    if pixel == b'#' && (!half || x < 4) {
+                        layers[1].put_pixel(u + x as u32, y as u32 + 1, Rgba(color));
+                    }
+                }
+            }
+        }
+        for i in 3..12 {
+            layers[1].put_pixel(7, i, Rgba([255; 4]));
+            layers[1].put_pixel(i, 7, Rgba([255; 4]));
+        }
+        let digits = [
+            [14, 17, 19, 21, 25, 17, 14],
+            [4, 12, 4, 4, 4, 4, 14],
+            [14, 17, 1, 2, 4, 8, 31],
+            [30, 1, 1, 14, 1, 1, 30],
+            [2, 6, 10, 18, 31, 2, 2],
+            [31, 16, 16, 30, 1, 1, 30],
+            [14, 16, 16, 30, 17, 17, 14],
+            [31, 1, 2, 4, 8, 8, 8],
+            [14, 17, 17, 14, 17, 17, 14],
+            [14, 17, 17, 15, 1, 1, 14],
+        ];
+        for (digit, rows) in digits.iter().enumerate() {
+            let code = digit as u32 + 48;
+            for (y, row) in rows.iter().enumerate() {
+                for x in 0..5 {
+                    if row & (1 << (4 - x)) != 0 {
+                        for dy in 0..2 {
+                            for dx in 0..2 {
+                                layers[3].put_pixel(
+                                    code % 16 * 16 + x * 2 + dx,
+                                    code / 16 * 16 + y as u32 * 2 + dy,
+                                    Rgba([255; 4]),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Preview fallback; user-owned misc/shadow.png replaces this in game.
+        for y in 0..256 {
+            for x in 0..256 {
+                let r = (((x as f32 + 0.5) / 128. - 1.).powi(2)
+                    + ((y as f32 + 0.5) / 128. - 1.).powi(2))
+                .sqrt();
+                layers[14].put_pixel(
+                    x,
+                    y,
+                    Rgba([0, 0, 0, ((1. - r).max(0.).powi(2) * 255.) as u8]),
+                );
+            }
+        }
+        Self {
+            layers,
+            item_size: [256; 2],
+            cloud_size: [256; 2],
+            glyph_widths: [6; 256],
+            instrument_source: None,
+        }
+    }
+}
+
+impl UiAssets {
+    fn normalize(&mut self) {
+        let side = self
+            .layers
+            .iter()
+            .map(|p| p.width().max(p.height()))
+            .max()
+            .unwrap_or(256)
+            .max(256);
+        for pixels in &mut self.layers {
+            if pixels.dimensions() != (side, side) {
+                *pixels = image::imageops::resize(
+                    pixels,
+                    side,
+                    side,
+                    image::imageops::FilterType::Nearest,
+                );
+            }
+        }
+    }
+    fn measure_pack_font(&mut self) {
+        let font = &self.layers[3];
+        let (cell_width, cell_height) = (font.width() / 16, font.height() / 16);
+        for code in 0..256 {
+            // Only texels the font shader keeps (unorm 26/255 and up) count as ink,
+            // so faint pack fringes don't widen every glyph.
+            let right = (0..cell_width).rev().find(|&x| {
+                (0..cell_height).any(|y| {
+                    font.get_pixel(code % 16 * cell_width + x, code / 16 * cell_height + y)[3] >= 26
+                })
+            });
+            self.glyph_widths[code as usize] =
+                right.map_or(1, |x| ((x + 1) * 8).div_ceil(cell_width) as u8 + 1);
+        }
+        self.glyph_widths[32] = 4;
+    }
+
+    fn replace(&mut self, index: usize, pixels: RgbaImage) -> Result<()> {
+        ensure!(
+            (16..=4096).contains(&pixels.width()) && (16..=4096).contains(&pixels.height()),
+            "Invalid UI texture dimensions"
+        );
+        match index {
+            2 => self.item_size = [pixels.width(), pixels.height()],
+            11 => self.cloud_size = [pixels.width(), pixels.height()],
+            _ => {}
+        }
+        self.layers[index] = pixels;
+        if index == 3 {
+            let image = image::imageops::resize(
+                &self.layers[3],
+                128,
+                128,
+                image::imageops::FilterType::Nearest,
+            );
+            for code in 0..256 {
+                // FontRenderer: widths come from the classpath font's blue channel.
+                let right = (0..8).rev().find(|&x| {
+                    (0..8).any(|y| image.get_pixel(code % 16 * 8 + x, code / 16 * 8 + y)[2] > 0)
+                });
+                self.glyph_widths[code as usize] = right.map_or(1, |x| (x + 2) as u8);
+            }
+            self.glyph_widths[32] = 4;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+#[repr(u32)]
+pub enum Skin {
+    Player,
+    Pig,
+    Cow,
+    Sheep,
+    Chicken,
+    Creeper,
+    Zombie,
+    Skeleton,
+    Spider,
+    Wolf,
+    Slime,
+    Ghast,
+    Squid,
+    SheepFur,
+    PigZombie,
+    WolfAngry,
+    WolfTame,
+    GhastFire,
+    SpiderEyes,
+    LeatherArmor,
+    LeatherLegs,
+    ChainArmor,
+    ChainLegs,
+    IronArmor,
+    IronLegs,
+    DiamondArmor,
+    DiamondLegs,
+    GoldArmor,
+    GoldLegs,
+    Boat,
+    Cart,
+    Sign,
+    Arrow,
+    Art,
+    Particles,
+    Power,
+}
+
+impl Skin {
+    pub fn armor(id: u16, legs: bool) -> Self {
+        let materials = [
+            [Self::LeatherArmor, Self::LeatherLegs],
+            [Self::ChainArmor, Self::ChainLegs],
+            [Self::IronArmor, Self::IronLegs],
+            [Self::DiamondArmor, Self::DiamondLegs],
+            [Self::GoldArmor, Self::GoldLegs],
+        ];
+        materials[usize::from(id.saturating_sub(298) / 4).min(4)][usize::from(legs)]
+    }
+}
+const SKIN_FILES: [&str; 36] = [
+    "mob/char.png",
+    "mob/pig.png",
+    "mob/cow.png",
+    "mob/sheep.png",
+    "mob/chicken.png",
+    "mob/creeper.png",
+    "mob/zombie.png",
+    "mob/skeleton.png",
+    "mob/spider.png",
+    "mob/wolf.png",
+    "mob/slime.png",
+    "mob/ghast.png",
+    "mob/squid.png",
+    "mob/sheep_fur.png",
+    "mob/pigzombie.png",
+    "mob/wolf_angry.png",
+    "mob/wolf_tame.png",
+    "mob/ghast_fire.png",
+    "mob/spider_eyes.png",
+    "armor/cloth_1.png",
+    "armor/cloth_2.png",
+    "armor/chain_1.png",
+    "armor/chain_2.png",
+    "armor/iron_1.png",
+    "armor/iron_2.png",
+    "armor/diamond_1.png",
+    "armor/diamond_2.png",
+    "armor/gold_1.png",
+    "armor/gold_2.png",
+    "item/boat.png",
+    "item/cart.png",
+    "item/sign.png",
+    "item/arrows.png",
+    "art/kz.png",
+    "particles.png",
+    "armor/power.png",
+];
+
+fn preview_skins() -> Vec<RgbaImage> {
+    (0..SKIN_FILES.len())
+        .map(|i| {
+            RgbaImage::from_fn(64, 64, |x, y| {
+                let colors = [
+                    [150, 180, 220],
+                    [220, 155, 155],
+                    [130, 100, 75],
+                    [220, 220, 210],
+                    [220, 210, 160],
+                    [80, 170, 70],
+                    [70, 150, 100],
+                    [190, 190, 180],
+                    [90, 65, 55],
+                    [160, 155, 145],
+                ];
+                let color = colors[i % colors.len()];
+                let f = if (x / 4 + y / 4) % 2 == 0 { 1. } else { 0.8 };
+                Rgba([
+                    (color[0] as f32 * f) as u8,
+                    (color[1] as f32 * f) as u8,
+                    (color[2] as f32 * f) as u8,
+                    255,
+                ])
+            })
+        })
+        .collect()
+}
+
+// Relative configuration belongs to a runtime directory, never to an absolute
+// source path on the machine that compiled the executable.
+fn local_assets_config(root: &Path) -> Option<PathBuf> {
+    let value = fs::read_to_string(root.join(".local/assets-path.txt")).ok()?;
+    let value = value.trim().trim_start_matches('\u{feff}');
+    if value.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(value);
+    Some(if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    })
+}
+
+pub fn configured_path(explicit: Option<&Path>) -> Option<PathBuf> {
+    explicit
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("OXIDE_ASSETS").map(PathBuf::from))
+        .or_else(|| local_assets_config(Path::new(".")))
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| assets_config_near_executable(&exe))
+        })
+}
+fn assets_config_near_executable(exe: &Path) -> Option<PathBuf> {
+    // Explorer/shortcuts may launch from target/release or an unrelated CWD.
+    // Resolve runtime-relative configuration without baking in the build machine.
+    exe.parent()?
+        .ancestors()
+        .take(4)
+        .find_map(local_assets_config)
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static JAR_SPLASHES: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The title screen's splashes from the player's jar (`title/splashes.txt`).
+#[cfg(target_arch = "wasm32")]
+pub fn jar_splashes() -> String {
+    JAR_SPLASHES.with(|splashes| splashes.borrow().clone())
+}
+
+/// Terrain tiles rewritten at runtime: portal, fire, and the liquid sprites.
+const ANIMATED_TILES: [u32; 13] = [14, 31, 47, 205, 206, 207, 222, 223, 237, 238, 239, 254, 255];
+
+impl Atlas {
+    /// Terrain tiles whose texels all pass the alpha test (alpha >= 0.1) and
+    /// that no animation rewrites, as a 256-bit set for `mesh::set_opaque_tiles`.
+    pub fn opaque_tiles(&self) -> [u64; 4] {
+        let (width, height) = (self.pixels.width() / 16, self.pixels.height() / 16);
+        let mut tiles = [0; 4];
+        if width == 0 || height == 0 {
+            return tiles;
+        }
+        for tile in 0..256_u32 {
+            let animated = ANIMATED_TILES.contains(&tile)
+                || self
+                    .animations
+                    .iter()
+                    .any(|a| !a.items && a.tiles.contains(&tile));
+            let (x, y) = (tile % 16 * width, tile / 16 * height);
+            // Unorm 26/255 is the smallest alpha the shader keeps.
+            let opaque = !animated
+                && (y..y + height)
+                    .all(|y| (x..x + width).all(|x| self.pixels.get_pixel(x, y)[3] >= 26));
+            if opaque {
+                tiles[tile as usize / 64] |= 1 << (tile % 64);
+            }
+        }
+        tiles
+    }
+
+    /// The web build's textures: the player's own jar over the generated fallbacks. Nothing
+    /// is embedded there, so the jar must hold terrain.png.
+    #[cfg(target_arch = "wasm32")]
+    pub fn from_jar(jar: Vec<u8>) -> Result<Self> {
+        let mut archive = zip::ZipArchive::new(Cursor::new(jar))
+            .context("The chosen file is not a jar or ZIP")?;
+        let mut atlas = Self::preview();
+        let (terrain, _) = atlas.apply_images(|name| read_archive_image(&mut archive, name))?;
+        ensure!(
+            terrain,
+            "The chosen file has no terrain.png; choose a Minecraft Beta 1.7.3 client jar"
+        );
+        if let Ok(mut file) = archive.by_name("title/splashes.txt") {
+            let mut text = String::new();
+            if file.read_to_string(&mut text).is_ok() {
+                JAR_SPLASHES.with(|splashes| *splashes.borrow_mut() = text);
+            }
+        }
+        atlas.source = "the player's Beta 1.7.3 jar".into();
+        atlas.normalize_skins();
+        atlas.ui.normalize();
+        Ok(atlas)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load(explicit: Option<&Path>, preview_colors: bool) -> Result<Self> {
+        if preview_colors {
+            return Ok(Self::preview());
+        }
+        let configured = configured_path(explicit);
+        if let Some(path) = configured {
+            return Self::from_path(&path)
+                .with_context(|| format!("Could not load Beta textures from {}", path.display()));
+        }
+        for path in [
+            PathBuf::from(".local/assets/vanilla-b1.7.3.zip"),
+            PathBuf::from(".local/assets/terrain.png"),
+            PathBuf::from(".local/minecraft/b1.7.3.jar"),
+            PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())
+                .join(".minecraft/versions/b1.7.3/b1.7.3.jar"),
+        ] {
+            if path.is_file() {
+                return Self::from_path(&path);
+            }
+        }
+        Self::embedded()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn from_path(path: &Path) -> Result<Self> {
+        Self::embedded()?.overlay(path, true)
+    }
+
+    // Never part of the web build, which must not carry game textures.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn embedded() -> Result<Self> {
+        let mut archive = zip::ZipArchive::new(Cursor::new(
+            include_bytes!("../../../assets/textures.zip").as_slice(),
+        ))
+        .context("Invalid embedded texture archive")?;
+        let mut atlas = Self::preview();
+        let (terrain, _) = atlas.apply_images(|name| read_archive_image(&mut archive, name))?;
+        ensure!(terrain, "Embedded textures must include terrain.png");
+        atlas.source = "embedded Beta 1.7.3 textures".into();
+        atlas.normalize_skins();
+        atlas.ui.normalize();
+        Ok(atlas)
+    }
+    pub fn with_pack(mut self, path: &Path) -> Result<Self> {
+        // TexturePackCustom.getResourceAsStream: exact ZIP entries, then classpath resources.
+        // TextureCompassFX / TextureWatchFX load their original sprites directly from the classpath.
+        if self.ui.instrument_source.is_none() {
+            self.ui.instrument_source = Some(Box::new([
+                self.ui.layers[2].clone(),
+                self.ui.layers[13].clone(),
+            ]));
+        }
+        let mut archive = match zip::ZipArchive::new(File::open(path)?) {
+            Ok(archive) => archive,
+            Err(_) => return Ok(self),
+        };
+        let mut pack_font = false;
+        self.apply_images(|name| {
+            let pixels = read_archive_image(&mut archive, name)?;
+            pack_font |= name == "font/default.png" && pixels.is_some();
+            Ok(pixels)
+        })?;
+        if pack_font {
+            self.ui.measure_pack_font();
+        }
+        self.source = path.display().to_string();
+        self.normalize_skins();
+        self.ui.normalize();
+        self.animations = crate::texture_animation::load_pack(
+            &mut archive,
+            self.pixels.width() / 16,
+            self.ui.layers[2].width() / 16,
+        )?;
+        Ok(self)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn overlay(self, path: &Path, require_terrain: bool) -> Result<Self> {
+        ensure!(path.exists(), "Asset path does not exist");
+        let sources = if path.is_file() {
+            vec![path.to_path_buf()]
+        } else {
+            directory_sources(path)?
+        };
+        let mut atlas = self;
+        let mut found = false;
+        let mut changed = false;
+        for source in sources.into_iter().filter(|p| p.is_file()) {
+            let (terrain, images) = atlas.apply_images(|name| read_image(&source, name))?;
+            if terrain {
+                atlas.source = source.display().to_string();
+            }
+            found |= terrain;
+            changed |= images;
+        }
+        ensure!(
+            found || (!require_terrain && changed),
+            "No compatible images (terrain.png, font, GUI, or mob textures) was found in the selected installation or its enabled jar mods"
+        );
+        atlas.normalize_skins();
+        atlas.ui.normalize();
+        Ok(atlas)
+    }
+
+    fn apply_images(
+        &mut self,
+        mut read: impl FnMut(&str) -> Result<Option<RgbaImage>>,
+    ) -> Result<(bool, bool)> {
+        let mut found = false;
+        let mut changed = false;
+        for (index, name) in ["pack.png", "gui/unknown_pack.png"].iter().enumerate() {
+            if let Ok(Some(pixels)) = read(name) {
+                self.pack_icons[index] = pixels;
+            }
+        }
+        for (name, target) in [
+            ("misc/grasscolor.png", &mut self.colors.grass),
+            ("misc/foliagecolor.png", &mut self.colors.foliage),
+        ] {
+            if let Some(pixels) = read(name)? {
+                ensure!(
+                    pixels.dimensions() == (256, 256),
+                    "Expected a 256 by 256 Beta colour map: {name}"
+                );
+                *target = Some(pixels);
+                changed = true;
+            }
+        }
+        for (index, name) in UI_FILES.iter().enumerate() {
+            if let Some(pixels) = read(name)? {
+                self.ui.replace(index, pixels)?;
+                changed = true;
+            }
+        }
+        if let Some(pixels) = read("terrain.png")? {
+            let (width, height) = pixels.dimensions();
+            ensure!(
+                width == height && width >= 256 && width % 16 == 0 && width <= 4096,
+                "Expected a square 16 by 16 terrain atlas, 256 to 4096 pixels; got {width} by {height}"
+            );
+            self.pixels = pixels;
+            found = true;
+        }
+        for (index, name) in SKIN_FILES.iter().enumerate() {
+            if let Some(pixels) = read(name)? {
+                let (width, height) = pixels.dimensions();
+                ensure!(
+                    (32..=4096).contains(&width)
+                        && width % 32 == 0
+                        && (height == width || height * 2 == width),
+                    "Invalid classic skin dimensions for {name}: {width}x{height}"
+                );
+                let mut square = RgbaImage::new(width, width);
+                image::imageops::overlay(&mut square, &pixels, 0, 0);
+                self.skins[index] = square;
+                changed = true;
+            }
+        }
+        Ok((found, changed))
+    }
+
+    fn normalize_skins(&mut self) {
+        // Paintings and particles have independent GPU sheets: a 4K painting atlas
+        // must not enlarge every mob/armor layer to 4K.
+        let side = self
+            .skins
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !matches!(SKIN_FILES[*i], "art/kz.png" | "particles.png"))
+            .map(|(_, p)| p.width())
+            .max()
+            .unwrap_or(64);
+        for (i, skin) in self.skins.iter_mut().enumerate() {
+            if matches!(SKIN_FILES[i], "art/kz.png" | "particles.png") {
+                continue;
+            }
+            if skin.width() != side {
+                *skin =
+                    image::imageops::resize(skin, side, side, image::imageops::FilterType::Nearest);
+            }
+        }
+    }
+
+    fn preview() -> Self {
+        // Original development colors, generated in memory for --preview-colors.
+        let mut pixels = RgbaImage::new(256, 256);
+        for (x, y, pixel) in pixels.enumerate_pixels_mut() {
+            let tile = (y / 16) * 16 + x / 16;
+            let color = match tile {
+                0 => [195, 220, 170],
+                2 | 3 => [127, 92, 59],
+                18 => [218, 207, 153],
+                19 => [139, 132, 124],
+                66 => [238, 243, 247],
+                67 => [140, 187, 221],
+                17 => [65, 66, 69],
+                _ => [150, 151, 148],
+            };
+            let variation = if (x % 4 == 0) || (y % 4 == 0) {
+                0.88
+            } else {
+                1.0
+            };
+            *pixel = Rgba([
+                (color[0] as f32 * variation) as u8,
+                (color[1] as f32 * variation) as u8,
+                (color[2] as f32 * variation) as u8,
+                255,
+            ]);
+        }
+        Self {
+            pixels,
+            animations: Vec::new(),
+            colors: crate::biome::ColorMaps::default(),
+            source: "built-in preview colors".into(),
+            skins: preview_skins(),
+            ui: UiAssets::default(),
+            pack_icons: std::array::from_fn(|_| {
+                RgbaImage::from_pixel(32, 32, Rgba([128, 128, 128, 255]))
+            }),
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn enabled_jar_mods(pack: &Value, instance: &Path) -> Result<Vec<PathBuf>> {
+    let components = pack["components"]
+        .as_array()
+        .context("Invalid MultiMC component list")?;
+    let mut paths = Vec::new();
+    for component in components {
+        if component["disabled"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        if let Some(uid) = component["uid"]
+            .as_str()
+            .and_then(|s| s.strip_prefix("org.multimc.jarmod."))
+        {
+            ensure!(
+                !uid.is_empty() && uid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+                "Invalid MultiMC jar-mod identifier"
+            );
+            paths.push(instance.join("jarmods").join(format!("{uid}.jar")));
+        }
+    }
+    Ok(paths)
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn directory_sources(game: &Path) -> Result<Vec<PathBuf>> {
+    let mut sources = Vec::new();
+    if let Some(instance) = game.parent() {
+        let pack_path = instance.join("mmc-pack.json");
+        if pack_path.is_file() {
+            let pack: Value = serde_json::from_slice(&fs::read(pack_path)?)?;
+            let version = pack["components"]
+                .as_array()
+                .and_then(|c| c.iter().find(|c| c["uid"] == "net.minecraft"))
+                .and_then(|c| c["version"].as_str());
+            ensure!(
+                version == Some("b1.7.3"),
+                "This viewer expects a MultiMC Beta 1.7.3 instance"
+            );
+            let launcher = instance
+                .parent()
+                .and_then(Path::parent)
+                .context("Invalid MultiMC instance path")?;
+            sources.push(
+                launcher.join("libraries/com/mojang/minecraft/b1.7.3/minecraft-b1.7.3-client.jar"),
+            );
+            sources.push(game.join("bin/minecraft.jar"));
+            sources.extend(enabled_jar_mods(&pack, instance)?);
+        } else {
+            sources.extend([
+                game.join("versions/b1.7.3/b1.7.3.jar"),
+                game.join("bin/minecraft.jar"),
+                game.join("minecraft.jar"),
+            ]);
+        }
+    }
+    sources.push(game.join("terrain.png"));
+    Ok(sources)
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn read_image(path: &Path, name: &str) -> Result<Option<RgbaImage>> {
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+    {
+        if name != "terrain.png" {
+            return Ok(None);
+        }
+        return decode_image(&fs::read(path)?).map(Some);
+    }
+    let mut archive = zip::ZipArchive::new(File::open(path)?)
+        .with_context(|| format!("Invalid archive: {}", path.display()))?;
+    read_archive_image(&mut archive, name)
+}
+
+fn read_archive_image<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    name: &str,
+) -> Result<Option<RgbaImage>> {
+    let mut entry = match archive.by_name(name) {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if entry.size() > 64 * 1024 * 1024 {
+        bail!("{name} is too large");
+    }
+    let mut bytes = Vec::new();
+    entry.read_to_end(&mut bytes)?;
+    decode_image(&bytes).map(Some)
+}
+
+fn decode_image(bytes: &[u8]) -> Result<RgbaImage> {
+    Ok(image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?.into_rgba8())
+}
+
+#[cfg(test)]
+mod tests;
+
+fn pack_text(bytes: &[u8]) -> String {
+    // TexturePackCustom.func_6485_a: InputStreamReader uses the platform default charset.
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MultiByteToWideChar(
+                code_page: u32,
+                flags: u32,
+                input: *const u8,
+                length: i32,
+                output: *mut u16,
+                capacity: i32,
+            ) -> i32;
+        }
+        let length = bytes.len().min(i32::MAX as usize) as i32;
+        let count =
+            unsafe { MultiByteToWideChar(0, 0, bytes.as_ptr(), length, std::ptr::null_mut(), 0) };
+        if count > 0 {
+            let mut wide = vec![0; count as usize];
+            if unsafe {
+                MultiByteToWideChar(0, 0, bytes.as_ptr(), length, wide.as_mut_ptr(), count)
+            } > 0
+            {
+                return String::from_utf16_lossy(&wide);
+            }
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Metadata is cached by the same filename/length/modification-time identity as Beta.
+#[derive(Clone)]
+pub struct TexturePack {
+    pub path: Option<PathBuf>,
+    pub name: String,
+    pub description: [String; 2],
+    pub thumbnail: RgbaImage,
+    stamp: Option<(u64, std::time::SystemTime)>,
+}
+impl TexturePack {
+    pub fn default_pack(atlas: &Atlas) -> Self {
+        Self {
+            path: None,
+            name: "Default".into(),
+            description: ["The default look of Minecraft".into(), String::new()],
+            thumbnail: image::imageops::resize(
+                &atlas.pack_icons[0],
+                32,
+                32,
+                image::imageops::FilterType::Nearest,
+            ),
+            stamp: None,
+        }
+    }
+    pub fn same_file(&self, other: &Self) -> bool {
+        self.path == other.path && self.stamp == other.stamp
+    }
+    fn custom(
+        path: PathBuf,
+        stamp: Option<(u64, std::time::SystemTime)>,
+        fallback: &RgbaImage,
+    ) -> Self {
+        let mut pack = Self {
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            path: Some(path.clone()),
+            description: Default::default(),
+            thumbnail: fallback.clone(),
+            stamp,
+        };
+        if let Ok(file) = File::open(path)
+            && let Ok(mut archive) = zip::ZipArchive::new(file)
+        {
+            if let Ok(mut entry) = archive.by_name("pack.txt") {
+                let mut bytes = Vec::new();
+                if entry
+                    .by_ref()
+                    .take(64 * 1024)
+                    .read_to_end(&mut bytes)
+                    .is_ok()
+                {
+                    // BufferedReader.readLine accepts CR, LF and CRLF; Java truncates to 34 UTF-16 units.
+                    let text = pack_text(&bytes).replace("\r\n", "\n").replace('\r', "\n");
+                    for (target, line) in pack.description.iter_mut().zip(text.split('\n')) {
+                        let units: Vec<_> = line.encode_utf16().take(34).collect();
+                        *target = String::from_utf16_lossy(&units);
+                    }
+                }
+            }
+            if let Ok(Some(image)) = read_archive_image(&mut archive, "pack.png") {
+                pack.thumbnail = image;
+            }
+        }
+        pack.thumbnail = image::imageops::resize(
+            &pack.thumbnail,
+            32,
+            32,
+            image::imageops::FilterType::Nearest,
+        );
+        pack
+    }
+}
+
+pub fn texture_pack_folder() -> PathBuf {
+    crate::settings::root().join("texturepacks")
+}
+
+pub fn texture_packs(
+    base: Option<&Path>,
+    atlas: &Atlas,
+    previous: &[TexturePack],
+) -> Result<Vec<TexturePack>> {
+    let local = texture_pack_folder();
+    fs::create_dir_all(&local)?;
+    let mut roots = vec![local];
+    if let Some(base) = configured_path(base) {
+        let dir = if base.is_dir() {
+            Some(base.as_path())
+        } else {
+            base.parent()
+        };
+        if let Some(dir) = dir {
+            roots.push(dir.join("texturepacks"));
+        }
+    }
+    Ok(scan_texture_packs(roots, atlas, previous))
+}
+
+fn scan_texture_packs(
+    roots: Vec<PathBuf>,
+    atlas: &Atlas,
+    previous: &[TexturePack],
+) -> Vec<TexturePack> {
+    let mut paths = Vec::new();
+    for root in roots {
+        if let Ok(entries) = fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file()
+                    && path
+                        .extension()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
+                {
+                    paths.push(path);
+                }
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    let mut packs = vec![TexturePack::default_pack(atlas)];
+    for path in paths {
+        let stamp = fs::metadata(&path)
+            .ok()
+            .and_then(|m| Some((m.len(), m.modified().ok()?)));
+        packs.push(
+            previous
+                .iter()
+                .find(|p| p.path.as_ref() == Some(&path) && p.stamp == stamp)
+                .cloned()
+                .unwrap_or_else(|| TexturePack::custom(path, stamp, &atlas.pack_icons[1])),
+        );
+    }
+    packs
+}

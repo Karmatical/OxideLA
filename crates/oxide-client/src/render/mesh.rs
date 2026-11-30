@@ -1,0 +1,1191 @@
+use crate::geometry::BoundingBox;
+use crate::{block, chunk::CHUNK_HEIGHT};
+use bytemuck::{Pod, Zeroable};
+use glam::IVec3;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::terrain::{ChunkPos, Terrain};
+
+mod greedy;
+pub use greedy::GreedyStats;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub uv: [f32; 2],
+    pub tint: [f32; 3],
+    pub shade: f32,
+    // 0 = atlas, 1 = grass-side overlay, 2 = static liquid color.
+    pub mode: f32,
+    pub tile: u32,
+    // Sub-block remainder, added only after subtracting the camera high part.
+    pub position_low: [f32; 3],
+    #[cfg(debug_assertions)]
+    pub prism: PrismVertex,
+}
+
+impl Vertex {
+    /// Terrain light resolved on the GPU, so sky darkening needs no remesh.
+    /// Atlas tiles fit in 8 bits, so the upper `tile` bits hold light samples
+    /// 0-2. A negative `shade` is -(1 + factor index + 4 * sample 3).
+    /// Returns `(shade, tile)`; samples are block << 4 | sky.
+    pub(crate) fn gpu_lit(factor: f32, samples: [u8; 4], tile: u32) -> (f32, u32) {
+        let index = crate::lighting::FACE_FACTORS
+            .iter()
+            .position(|&f| f == factor)
+            .expect("terrain face factor");
+        assert!(tile < 256, "GPU-lit terrain tile {tile}");
+        let [a, b, c, d] = samples.map(u32::from);
+        (
+            -((1 + index as u32 + 4 * d) as f32),
+            tile | (a | b << 8 | c << 16) << 8,
+        )
+    }
+    fn gpu_light(&self) -> Option<(usize, [u8; 4])> {
+        (self.shade < 0.).then(|| {
+            let code = (-self.shade) as u32 - 1;
+            let [a, b, c, _] = (self.tile >> 8).to_le_bytes();
+            ((code & 3) as usize, [a, b, c, (code >> 2) as u8])
+        })
+    }
+    /// The atlas tile, without GPU light samples.
+    pub fn atlas_tile(&self) -> u32 {
+        if self.gpu_light().is_some() {
+            self.tile & 255
+        } else {
+            self.tile
+        }
+    }
+    /// The shade the GPU computes, for CPU checks and baked copies.
+    #[cfg(test)]
+    pub fn lit_shade(&self, sky_subtracted: u8, dimension: i8) -> f32 {
+        self.gpu_light().map_or(self.shade, |(factor, samples)| {
+            crate::lighting::FACE_FACTORS[factor]
+                * crate::lighting::sample_brightness(samples, sky_subtracted, dimension)
+        })
+    }
+    /// A copy with CPU-baked light, as the renderer drew before GPU lighting.
+    #[cfg(test)]
+    pub fn baked(&self, sky_subtracted: u8, dimension: i8) -> Self {
+        Self {
+            shade: self.lit_shade(sky_subtracted, dimension),
+            tile: self.atlas_tile(),
+            ..*self
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+pub struct PrismVertex {
+    pub atlas_uv: [f32; 2],
+    pub normal: [i8; 4],
+    pub color: [u8; 4],
+    pub light: [u8; 2],
+    padding: [u8; 2],
+    pub material: f32,
+}
+
+#[derive(Default, Clone)]
+pub struct Mesh {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+}
+
+/// Opaque chunk vertex as uploaded: 32 bytes, against 56 for `Vertex`.
+/// Positions are relative to the chunk's `origin`. Tint bytes match the 8-bit
+/// colour maps they came from, and the fourth byte holds the mode.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct ChunkVertex {
+    pub local: [f32; 3],
+    pub uv: [f32; 2],
+    pub tint_mode: [u8; 4],
+    pub shade: f32,
+    pub tile: u32,
+}
+
+/// 16-bit indices whenever a chunk has at most 65536 vertices.
+pub enum ChunkIndices {
+    U16(Vec<u16>),
+    U32(Vec<u32>),
+}
+impl ChunkIndices {
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::U16(indices) => bytemuck::cast_slice(indices),
+            Self::U32(indices) => bytemuck::cast_slice(indices),
+        }
+    }
+    pub fn len(&self) -> usize {
+        match self {
+            Self::U16(indices) => indices.len(),
+            Self::U32(indices) => indices.len(),
+        }
+    }
+}
+
+/// Atlas tiles whose texels all pass the alpha test and that nothing animates,
+/// as a 256-bit set. Empty until the client loads an atlas, which keeps every
+/// face on the alpha-tested path.
+static OPAQUE_TILES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Sets the tiles that may skip the alpha test. Callers remesh afterwards.
+pub fn set_opaque_tiles(tiles: [u64; 4]) {
+    for (slot, bits) in OPAQUE_TILES.iter().zip(tiles) {
+        slot.store(bits, Ordering::Relaxed);
+    }
+}
+
+/// Plain atlas faces (modes 0-2) on opaque tiles never discard a fragment.
+fn skips_alpha_test(vertex: &Vertex, opaque: &[u64; 4]) -> bool {
+    if vertex.mode == 2. {
+        return true;
+    }
+    let tile = vertex.atlas_tile();
+    (vertex.mode == 0. || vertex.mode == 1.)
+        && tile < 256
+        && opaque[tile as usize / 64] >> (tile % 64) & 1 != 0
+}
+
+pub struct PackedChunk {
+    pub vertices: Vec<ChunkVertex>,
+    /// Integer world position the local positions are relative to.
+    pub origin: [f32; 4],
+    /// Triangles that skip the alpha test come first; the alpha-tested
+    /// remainder starts at `cutout_start`.
+    pub indices: ChunkIndices,
+    pub cutout_start: u32,
+}
+impl PackedChunk {
+    pub fn new(mesh: &Mesh) -> Self {
+        Self::with_opaque_tiles(
+            mesh,
+            &OPAQUE_TILES.each_ref().map(|t| t.load(Ordering::Relaxed)),
+        )
+    }
+    pub fn with_opaque_tiles(mesh: &Mesh, opaque: &[u64; 4]) -> Self {
+        let origin = mesh
+            .vertices
+            .iter()
+            .map(|v| glam::Vec3::from_array(v.position))
+            .reduce(glam::Vec3::min)
+            .unwrap_or_default()
+            .floor();
+        let vertices = mesh
+            .vertices
+            .iter()
+            .map(|v| ChunkVertex {
+                // The high part and the origin are both near whole numbers, so
+                // their difference is exact before the remainder is added.
+                local: (glam::Vec3::from_array(v.position) - origin
+                    + glam::Vec3::from_array(v.position_low))
+                .to_array(),
+                uv: v.uv,
+                tint_mode: [v.tint[0], v.tint[1], v.tint[2], v.mode / 255.]
+                    .map(|c| (c * 255.).round().clamp(0., 255.) as u8),
+                shade: v.shade,
+                tile: v.tile,
+            })
+            .collect();
+        // Apple and other tile-based GPUs drop hidden-surface removal for a
+        // whole pipeline that can discard, so opaque faces draw separately.
+        let mut ordered = Vec::with_capacity(mesh.indices.len());
+        let mut cutout = Vec::new();
+        for triangle in mesh.indices.chunks(3) {
+            if triangle.len() == 3 && skips_alpha_test(&mesh.vertices[triangle[0] as usize], opaque)
+            {
+                ordered.extend_from_slice(triangle);
+            } else {
+                cutout.extend_from_slice(triangle);
+            }
+        }
+        let cutout_start = ordered.len() as u32;
+        ordered.append(&mut cutout);
+        let indices = if mesh.vertices.len() <= 1 << 16 {
+            ChunkIndices::U16(ordered.iter().map(|&i| i as u16).collect())
+        } else {
+            ChunkIndices::U32(ordered)
+        };
+        Self {
+            vertices,
+            origin: origin.extend(0.).to_array(),
+            indices,
+            cutout_start,
+        }
+    }
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of_val(self.vertices.as_slice()) + 16 + self.indices.bytes().len()
+    }
+}
+
+/// One rebuilt 16-block section of a column, ready to upload.
+pub struct MeshedSection {
+    pub section: u8,
+    /// Plain-cube faces and the rectangles they were merged into.
+    pub greedy: GreedyStats,
+    pub prepared: PreparedChunk,
+    pub visibility: crate::render_scene::Visibility,
+}
+
+/// Meshes the sections of `key` set in `sections`, or returns `None` once
+/// `cancelled` reports true.
+pub fn mesh_sections(
+    terrain: &Terrain,
+    key: ChunkPos,
+    sections: u8,
+    cancelled: impl Fn() -> bool,
+) -> Option<Vec<MeshedSection>> {
+    let chunk = terrain.chunks.get(&key)?;
+    let mut climate = ColumnClimate::default();
+    let mut meshed = Vec::new();
+    for section in (0..crate::terrain::SECTIONS).filter(|&s| sections & 1 << s != 0) {
+        let mut mesh = Mesh::default();
+        let greedy = mesh.append_chunk_cancellable(
+            terrain,
+            key,
+            section * 16..section * 16 + 16,
+            &mut climate,
+            &cancelled,
+        );
+        if cancelled() {
+            return None;
+        }
+        meshed.push(MeshedSection {
+            section: section as u8,
+            greedy,
+            prepared: PreparedChunk::new(&mesh),
+            visibility: crate::render_scene::Visibility::of_section(chunk, section),
+        });
+    }
+    Some(meshed)
+}
+
+pub struct PreparedChunk {
+    /// Full vertices; only the debug shader-pack pipeline draws these.
+    pub opaque: Mesh,
+    pub packed: PackedChunk,
+    pub water: crate::render_scene::WaterSource,
+    pub bounds: Option<crate::render_scene::Bounds>,
+    /// Some vertices (sign models) bake the current sky darkening on the CPU.
+    pub sky_baked: bool,
+}
+impl PreparedChunk {
+    pub fn new(mesh: &Mesh) -> Self {
+        let (opaque, water) = mesh.split_water();
+        let bounds = crate::render_scene::Bounds::of(&opaque);
+        let sky_baked = opaque.vertices.iter().any(|v| v.shade >= 0.);
+        Self {
+            packed: PackedChunk::new(&opaque),
+            opaque,
+            water: crate::render_scene::WaterSource::new(water),
+            bounds,
+            sky_baked,
+        }
+    }
+    pub fn bytes(&self) -> usize {
+        self.packed.bytes()
+            + self.water.mesh.vertices.len() * std::mem::size_of::<Vertex>()
+            + self.water.mesh.indices.len() * 4
+    }
+}
+
+pub(crate) struct Face {
+    pub normal: IVec3,
+    pub corners: [[f32; 3]; 4],
+    pub shade: f32,
+}
+
+pub(crate) const FACES: [Face; 6] = [
+    Face {
+        normal: IVec3::X,
+        corners: [[1., 0., 1.], [1., 0., 0.], [1., 1., 0.], [1., 1., 1.]],
+        shade: 0.6,
+    },
+    Face {
+        normal: IVec3::NEG_X,
+        corners: [[0., 1., 1.], [0., 1., 0.], [0., 0., 0.], [0., 0., 1.]],
+        shade: 0.6,
+    },
+    Face {
+        normal: IVec3::Y,
+        corners: [[1., 1., 1.], [1., 1., 0.], [0., 1., 0.], [0., 1., 1.]],
+        shade: 1.0,
+    },
+    Face {
+        normal: IVec3::NEG_Y,
+        corners: [[0., 0., 1.], [0., 0., 0.], [1., 0., 0.], [1., 0., 1.]],
+        shade: 0.5,
+    },
+    Face {
+        normal: IVec3::Z,
+        corners: [[0., 1., 1.], [0., 0., 1.], [1., 0., 1.], [1., 1., 1.]],
+        shade: 0.8,
+    },
+    Face {
+        normal: IVec3::NEG_Z,
+        corners: [[0., 1., 0.], [1., 1., 0.], [1., 0., 0.], [0., 0., 0.]],
+        shade: 0.8,
+    },
+];
+
+/// Block UVs belong to face axes, never a face's starting vertex or winding.
+pub(crate) fn face_uv(normal: IVec3, p: glam::Vec3) -> [f32; 2] {
+    match normal {
+        IVec3::X => [1. - p.z, 1. - p.y],
+        IVec3::NEG_X => [p.z, 1. - p.y],
+        IVec3::Y => [p.x, p.z],
+        IVec3::NEG_Y => [p.x, p.z],
+        IVec3::Z => [p.x, 1. - p.y],
+        _ => [1. - p.x, 1. - p.y],
+    }
+}
+
+/// Climate noise for the columns of the chunk being meshed. Leaf and grass
+/// faces in one column share the same tint, and the noise dominates their cost.
+struct ColumnClimate([Option<(f64, f64)>; 256]);
+impl Default for ColumnClimate {
+    fn default() -> Self {
+        Self([None; 256])
+    }
+}
+impl ColumnClimate {
+    fn at(&mut self, terrain: &Terrain, pos: IVec3) -> (f64, f64) {
+        let column = (pos.x.rem_euclid(16) * 16 + pos.z.rem_euclid(16)) as usize;
+        *self.0[column].get_or_insert_with(|| terrain.vegetation_climate(pos))
+    }
+}
+
+fn is_water(id: u8) -> bool {
+    matches!(id, block::WATER_MOVING | block::WATER_STILL)
+}
+
+fn is_lava(id: u8) -> bool {
+    matches!(id, block::LAVA_MOVING | block::LAVA_STILL)
+}
+
+fn face_visible(id: u8, neighbor: u8) -> bool {
+    if neighbor == block::AIR {
+        true
+    } else if is_water(id) || is_lava(id) {
+        false
+    } else {
+        !block::material::is_opaque_cube(neighbor)
+            && !(id == neighbor && matches!(id, block::ICE | block::GLASS))
+    }
+}
+
+fn is_common_terrain_cube(id: u8) -> bool {
+    matches!(
+        id,
+        block::STONE
+            | block::GRASS
+            | block::DIRT
+            | block::COBBLESTONE
+            | block::BEDROCK
+            | block::SAND
+            | block::GRAVEL
+            | block::SANDSTONE
+            | block::NETHERRACK
+    )
+}
+
+pub(crate) fn material(id: u8, state: u8, face: &Face) -> (u8, [f32; 3], f32) {
+    let white = [1.; 3];
+    match id {
+        block::GRASS if face.normal == IVec3::Y => (0, [0.57, 0.79, 0.32], 0.),
+        block::GRASS if face.normal == IVec3::NEG_Y => (2, white, 0.),
+        block::GRASS => (3, [0.57, 0.79, 0.32], 1.),
+        block::STONE => (1, white, 0.),
+        block::DIRT => (2, white, 0.),
+        block::COBBLESTONE => (16, white, 0.),
+        block::WOOD => (4, white, 0.),
+        block::WOOD_STAIR => (4, white, 0.),
+        block::COBBLESTONE_STAIR => (16, white, 0.),
+        block::GLASS => (49, white, 0.),
+        block::BRICK => (7, white, 0.),
+        block::SLAB | block::DOUBLE_SLAB => match state & 3 {
+            1 => material(block::SANDSTONE, 0, face),
+            2 => (4, white, 0.),
+            3 => (16, white, 0.),
+            _ => (if face.normal.y == 0 { 5 } else { 6 }, white, 0.),
+        },
+        block::BEDROCK => (17, white, 0.),
+        block::SAND => (18, white, 0.),
+        block::GRAVEL => (19, white, 0.),
+        block::GOLD_ORE => (32, white, 0.),
+        block::IRON_ORE => (33, white, 0.),
+        block::COAL_ORE => (34, white, 0.),
+        block::LOG if face.normal.y != 0 => (21, white, 0.),
+        block::LOG => (
+            match state & 3 {
+                1 => 116,
+                2 => 117,
+                _ => 20,
+            },
+            white,
+            0.,
+        ),
+        block::LEAVES => (
+            if state & 3 == 1 { 132 } else { 52 },
+            match state & 3 {
+                1 => [0.38, 0.60, 0.38],
+                2 => [0.50, 0.65, 0.28],
+                _ => [0.5, 0.75, 0.3],
+            },
+            0.,
+        ),
+        block::SANDSTONE if face.normal == IVec3::Y => (176, white, 0.),
+        block::SANDSTONE if face.normal == IVec3::NEG_Y => (208, white, 0.),
+        block::SANDSTONE => (192, white, 0.),
+        block::SNOW | block::SNOW_BLOCK => (66, white, 0.),
+        block::ICE => (67, white, 40.),
+        block::CLAY => (72, white, 0.),
+        block::CACTUS => (
+            if face.normal.y > 0 {
+                69
+            } else if face.normal.y < 0 {
+                71
+            } else {
+                70
+            },
+            white,
+            0.,
+        ),
+        block::SOULSAND => (104, white, 0.),
+        block::TRAPDOOR => (84, white, 0.),
+        52 => (65, white, 0.), // BlockMobSpawner's cage uses the cutout terrain tile.
+        // BlockFurnace and BlockDispenser.getBlockTexture: the front is the side the metadata
+        // names; an item (metadata 0 or 1) shows it south, as getBlockTextureFromSide does.
+        block::FURNACE | block::FURNACE_LIT | block::DISPENSER => {
+            let side = match face.normal {
+                IVec3::NEG_Y => 0,
+                IVec3::Y => 1,
+                IVec3::NEG_Z => 2,
+                IVec3::Z => 3,
+                IVec3::NEG_X => 4,
+                _ => 5,
+            };
+            let front = if state & 7 < 2 { 3 } else { state & 7 };
+            let tile = if side < 2 {
+                62
+            } else if side != front {
+                45
+            } else {
+                match id {
+                    block::DISPENSER => 46,
+                    block::FURNACE => 44,
+                    _ => 61,
+                }
+            };
+            (tile, white, 0.)
+        }
+        id if is_water(id) => (if face.normal.y == 0 { 206 } else { 205 }, white, 11.),
+        id if is_lava(id) => (if face.normal.y == 0 { 238 } else { 237 }, white, 37.),
+        _ => {
+            let side = match face.normal {
+                IVec3::NEG_Y => 0,
+                IVec3::Y => 1,
+                IVec3::NEG_Z => 2,
+                IVec3::Z => 3,
+                IVec3::NEG_X => 4,
+                _ => 5,
+            };
+            let tile = crate::registry::block(id).map_or(1, |b| {
+                b.textures[usize::from(state & 15)][side]
+                    .unsigned_abs()
+                    .min(255) as u8
+            });
+            (tile, white, 0.)
+        }
+    }
+}
+
+/// The tile, tint and mode of one face of a cube, or `None` when Fast leaves
+/// hide it against more leaves.
+fn face_material(
+    terrain: &Terrain,
+    climate: &mut ColumnClimate,
+    pos: IVec3,
+    id: u8,
+    state: u8,
+    face: &Face,
+) -> Option<(u8, [f32; 3], f32)> {
+    let (mut tile, mut tint, mut mode) = material(id, state, face);
+    if id == block::CHEST {
+        tile = chest_texture(terrain, pos, face.normal);
+    }
+    if id == block::LEAVES {
+        if !terrain.lighting.fancy {
+            if terrain.block(pos + face.normal) == block::LEAVES {
+                return None;
+            }
+            tile += 1;
+        }
+        tint = terrain.vegetation_in(|| climate.at(terrain, pos), true, state);
+    } else if id == block::GRASS {
+        // Alpha's RenderBlocks tints only the top.
+        if terrain.lighting.alpha && face.normal.y == 0 {
+            (tint, mode) = ([1.; 3], 0.);
+        } else if face.normal == IVec3::Y || mode == 1. {
+            tint = terrain.vegetation_in(|| climate.at(terrain, pos), false, 0);
+        }
+        if face.normal.y == 0
+            && matches!(
+                terrain.block(pos + IVec3::Y),
+                block::SNOW | block::SNOW_BLOCK
+            )
+        {
+            tile = 68;
+            tint = [1.; 3];
+            mode = 0.;
+        }
+    }
+    Some((tile, tint, mode))
+}
+
+/// Registry textures stored negative are mirrored along U.
+fn flipped_u(id: u8, state: u8, normal: IVec3) -> bool {
+    let side = match normal {
+        IVec3::NEG_Y => 0,
+        IVec3::Y => 1,
+        IVec3::NEG_Z => 2,
+        IVec3::Z => 3,
+        IVec3::NEG_X => 4,
+        _ => 5,
+    };
+    crate::registry::block(id).is_some_and(|b| b.textures[usize::from(state & 15)][side] < 0)
+}
+
+impl Mesh {
+    pub fn upload_bytes(&self) -> usize {
+        std::mem::size_of_val(self.vertices.as_slice())
+            + std::mem::size_of_val(self.indices.as_slice())
+    }
+
+    pub fn split_water(&self) -> (Mesh, Mesh) {
+        let mut opaque = Mesh::default();
+        let mut water = Mesh::default();
+        let mut remap = vec![u32::MAX; self.vertices.len()];
+        for triangle in self.indices.as_chunks::<3>().0 {
+            let dst = if matches!(self.vertices[triangle[0] as usize].mode, 11. | 19. | 40.) {
+                &mut water
+            } else {
+                &mut opaque
+            };
+            for &index in triangle {
+                let mapped = &mut remap[index as usize];
+                if *mapped == u32::MAX {
+                    *mapped = dst.vertices.len() as u32;
+                    dst.vertices.push(self.vertices[index as usize]);
+                }
+                dst.indices.push(*mapped);
+            }
+        }
+        (opaque, water)
+    }
+    /// Moves the triangles drawn in `mode` into a mesh of their own.
+    pub fn take_mode(&mut self, mode: f32) -> Mesh {
+        let mut taken = Mesh::default();
+        if !self.vertices.iter().any(|vertex| vertex.mode == mode) {
+            return taken;
+        }
+        let mut kept = Vec::with_capacity(self.indices.len());
+        let mut moved = std::collections::HashMap::new();
+        for triangle in self.indices.as_chunks::<3>().0 {
+            if triangle
+                .iter()
+                .all(|&i| self.vertices[i as usize].mode == mode)
+            {
+                for &i in triangle {
+                    let index = *moved.entry(i).or_insert_with(|| {
+                        taken.vertices.push(self.vertices[i as usize]);
+                        taken.vertices.len() as u32 - 1
+                    });
+                    taken.indices.push(index);
+                }
+            } else {
+                kept.extend_from_slice(triangle);
+            }
+        }
+        self.indices = kept;
+        taken
+    }
+
+    pub fn append(&mut self, other: Mesh) {
+        let base = self.vertices.len() as u32;
+        self.vertices.extend(other.vertices);
+        self.indices
+            .extend(other.indices.into_iter().map(|i| i + base));
+    }
+
+    pub fn build(terrain: &Terrain) -> Self {
+        let mut mesh = Self::default();
+        for &key in terrain.chunks.keys() {
+            mesh.append_chunk(terrain, key);
+        }
+        mesh
+    }
+
+    #[cfg(test)]
+    pub fn build_chunk(terrain: &Terrain, key: ChunkPos) -> Self {
+        let mut mesh = Self::default();
+        mesh.append_chunk(terrain, key);
+        mesh
+    }
+
+    /// The blocks of one 16-block section of a column.
+    #[cfg(test)]
+    pub fn build_section(terrain: &Terrain, key: ChunkPos, section: usize) -> Self {
+        let mut mesh = Self::default();
+        mesh.append_chunk_cancellable(
+            terrain,
+            key,
+            section * 16..section * 16 + 16,
+            &mut ColumnClimate::default(),
+            &|| false,
+        );
+        mesh
+    }
+
+    fn append_chunk(&mut self, terrain: &Terrain, key: ChunkPos) {
+        self.append_chunk_cancellable(
+            terrain,
+            key,
+            0..CHUNK_HEIGHT,
+            &mut ColumnClimate::default(),
+            &|| false,
+        );
+    }
+
+    /// Meshes the blocks of `ys` in a column. Checks between block columns, so
+    /// invalidated jobs release snapshots promptly.
+    fn append_chunk_cancellable(
+        &mut self,
+        terrain: &Terrain,
+        (cx, cz): ChunkPos,
+        ys: std::ops::Range<usize>,
+        climate: &mut ColumnClimate,
+        cancelled: &impl Fn() -> bool,
+    ) -> GreedyStats {
+        let mut stats = GreedyStats::default();
+        let Some(chunk) = terrain.chunks.get(&(cx, cz)) else {
+            return stats;
+        };
+        let greedy = terrain.lighting.greedy;
+        let mut rects = Vec::new();
+        if greedy {
+            assert!(
+                ys.start.is_multiple_of(16) && ys.end.is_multiple_of(16),
+                "whole sections"
+            );
+            for section in ys.start / 16..ys.end / 16 {
+                if cancelled() {
+                    return stats;
+                }
+                stats += greedy::append_section(&mut rects, terrain, (cx, cz), section, climate);
+            }
+        }
+        static OPAQUE: OnceLock<[bool; 256]> = OnceLock::new();
+        let opaque = OPAQUE
+            .get_or_init(|| std::array::from_fn(|id| block::material::is_opaque_cube(id as u8)));
+        const X_STRIDE: usize = 16 * CHUNK_HEIGHT;
+        let mesh = self;
+        for x in 0..16 {
+            for z in 0..16 {
+                if cancelled() {
+                    return stats;
+                }
+                let column = (x * 16 + z) as usize * CHUNK_HEIGHT;
+                let interior = (1..15).contains(&x) && (1..15).contains(&z);
+                for (y, &id) in chunk.block[column + ys.start..column + ys.end]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, id)| (ys.start + offset, id))
+                {
+                    if id == block::AIR
+                        || id == block::PISTON_MOVING
+                        || greedy && greedy::mergeable(id)
+                    {
+                        continue;
+                    }
+                    // These cubes have only boundary faces. Skip the model path
+                    // when direct reads in this chunk show every face is hidden.
+                    let index = column + y;
+                    if interior
+                        && (1..CHUNK_HEIGHT - 1).contains(&y)
+                        && is_common_terrain_cube(id)
+                        && [1, CHUNK_HEIGHT, X_STRIDE].into_iter().all(|stride| {
+                            opaque[usize::from(chunk.block[index - stride])]
+                                && opaque[usize::from(chunk.block[index + stride])]
+                        })
+                    {
+                        continue;
+                    }
+                    let pos = IVec3::new(cx * 16 + x, y as i32, cz * 16 + z);
+                    let state = chunk.metadata.get(index);
+                    #[cfg(debug_assertions)]
+                    let start = (mesh.vertices.len(), mesh.indices.len());
+                    if !crate::special_blocks::append(mesh, terrain, pos, id, state) {
+                        if matches!(id, 63 | 68) {
+                            crate::object_mesh::sign(mesh, terrain, pos, id, state);
+                        } else if let Some((tile, mut tint)) = plant(id, state) {
+                            if id == block::TALL_GRASS && state != 0 {
+                                let hash = i64::from(
+                                    pos.x
+                                        .wrapping_mul(3129871)
+                                        .wrapping_add(pos.z.wrapping_mul(6129781))
+                                        .wrapping_add(pos.y),
+                                );
+                                let hash = hash
+                                    .wrapping_mul(hash)
+                                    .wrapping_mul(42317861)
+                                    .wrapping_add(hash.wrapping_mul(11));
+                                let sample = pos
+                                    + IVec3::new(
+                                        ((hash >> 14) & 31) as i32,
+                                        0,
+                                        ((hash >> 24) & 31) as i32,
+                                    );
+                                tint = terrain.vegetation(sample, false, 0);
+                            }
+                            mesh.crossed_plant(pos, tile, tint, terrain.brightness_sample(pos, id));
+                        } else if id == block::SNOW {
+                            mesh.block_box(
+                                terrain,
+                                climate,
+                                pos,
+                                id,
+                                state,
+                                BoundingBox {
+                                    min: glam::DVec3::ZERO,
+                                    max: glam::DVec3::new(1., f64::from((state & 7) + 1) / 8., 1.),
+                                },
+                            );
+                        } else if matches!(
+                            id,
+                            block::SLAB
+                                | block::WOOD_STAIR
+                                | block::COBBLESTONE_STAIR
+                                | block::CACTUS
+                                | block::TRAPDOOR
+                        ) {
+                            for bb in crate::shapes::collision(pos, id, state) {
+                                mesh.block_box(
+                                    terrain,
+                                    climate,
+                                    pos,
+                                    id,
+                                    state,
+                                    bb.offset(-pos.as_dvec3()),
+                                );
+                            }
+                        } else if let Some(bb) = crate::shapes::selection(pos, id, state) {
+                            mesh.block_box(
+                                terrain,
+                                climate,
+                                pos,
+                                id,
+                                state,
+                                bb.offset(-pos.as_dvec3()),
+                            );
+                        } else if matches!(
+                            id,
+                            block::WATER_MOVING
+                                | block::WATER_STILL
+                                | block::LAVA_MOVING
+                                | block::LAVA_STILL
+                        ) {
+                            mesh.liquid_block(terrain, pos);
+                        }
+                    }
+                    #[cfg(debug_assertions)]
+                    mesh.set_prism_attributes(terrain, pos, id, start);
+                }
+            }
+        }
+        greedy::emit_rects(mesh, terrain, (cx, cz), &rects);
+        stats
+    }
+
+    #[cfg(debug_assertions)]
+    fn set_prism_attributes(
+        &mut self,
+        terrain: &Terrain,
+        cell: IVec3,
+        id: u8,
+        (first_vertex, first_index): (usize, usize),
+    ) {
+        if first_index == self.indices.len() {
+            return;
+        }
+        let own_light = terrain.prism_light(cell).unwrap_or_default();
+        let vertices = &mut self.vertices[first_vertex..];
+        for triangle in self.indices[first_index..].as_chunks::<3>().0 {
+            let indices = triangle.map(|index| index as usize - first_vertex);
+            let [a, b, c] = indices.map(|index| {
+                let v = &vertices[index];
+                glam::Vec3::from_array(v.position) + glam::Vec3::from_array(v.position_low)
+            });
+            let normal = (b - a).cross(c - a).normalize_or_zero();
+            let face = normal.round().as_ivec3();
+            let adjacent = if face.abs().element_sum() == 1 {
+                cell + face
+            } else {
+                cell
+            };
+            let face_light = terrain.prism_light(adjacent).unwrap_or_default();
+            let block_light = own_light[0]
+                .max(face_light[0])
+                .max(crate::lighting::properties(id).emission);
+            let sky_light = own_light[1].max(face_light[1]);
+            // SEUS removes the directional factors baked by the legacy renderer.
+            // Pass those factors with the tint, and send light levels separately.
+            let directional = if normal.y < -0.85 {
+                0.5
+            } else if normal.x.abs() > 0.85 {
+                0.6
+            } else if normal.z.abs() > 0.85 {
+                0.8
+            } else {
+                1.
+            };
+            for index in indices {
+                let vertex = &mut vertices[index];
+                // Adjacent triangles of a quad share the same flat attributes.
+                if vertex.prism.color[3] != 0 {
+                    continue;
+                }
+                let [u, v] = vertex.uv;
+                let tint = if vertex.mode == 1. {
+                    [1.; 3]
+                } else {
+                    vertex.tint
+                };
+                let [r, g, b] = tint.map(|c| (c * directional * 255.).round() as u8);
+                vertex.prism = PrismVertex {
+                    atlas_uv: [
+                        (vertex.atlas_tile() as f32 % 16. + u.min(0.9999)) / 16.,
+                        ((vertex.atlas_tile() / 16) as f32 + v.min(0.9999)) / 16.,
+                    ],
+                    normal: normal
+                        .extend(0.)
+                        .to_array()
+                        .map(|n| (n * 127.).round() as i8),
+                    color: [r, g, b, 255],
+                    light: [block_light, sky_light].map(|level| 8 + 16 * level),
+                    padding: [0; 2],
+                    material: f32::from(id),
+                };
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn water_block(&mut self, terrain: &Terrain, pos: IVec3) {
+        self.liquid_block(terrain, pos);
+    }
+    fn liquid_block(&mut self, terrain: &Terrain, pos: IVec3) {
+        let fluid = terrain.block(pos);
+        let same = |id| {
+            if is_lava(fluid) {
+                is_lava(id)
+            } else {
+                is_water(id)
+            }
+        };
+        let still_tile = if is_lava(fluid) { 237 } else { 205 };
+        let height = |x: i32, z: i32| -> f32 {
+            let (mut sum, mut weight) = (0_f32, 0_f32);
+            for dx in [0, -1] {
+                for dz in [0, -1] {
+                    let p = pos + IVec3::new(x + dx, 0, z + dz);
+                    if same(terrain.block(p + IVec3::Y)) {
+                        return 1.;
+                    }
+                    let (id, meta) = terrain.block_state(p);
+                    if same(id) {
+                        let level = if meta >= 8 { 0 } else { meta };
+                        let h = f32::from(level + 1) / 9.;
+                        if meta == 0 || meta >= 8 {
+                            sum += h * 10.;
+                            weight += 10.;
+                        }
+                        sum += h;
+                        weight += 1.;
+                    } else if !crate::registry::block(id).is_some_and(|b| b.solid) {
+                        sum += 1.;
+                        weight += 1.;
+                    }
+                }
+            }
+            1. - sum / weight.max(1.)
+        };
+        let heights = [height(0, 0), height(1, 0), height(1, 1), height(0, 1)];
+        let flow = crate::movement_environment::flow(terrain, pos);
+        let moving = flow.x != 0. || flow.z != 0.;
+        let angle = (flow.z.atan2(flow.x) - std::f64::consts::FRAC_PI_2) as f32;
+        let (s, c) = crate::geometry::mc_sin_cos(angle);
+        for face in &FACES {
+            let neighbor = terrain.block(pos + face.normal);
+            // BlockFluid.shouldSideBeRendered: never against its own kind or ice, and the
+            // top even under a solid block.
+            if same(neighbor)
+                || neighbor == block::ICE
+                || face.normal.y <= 0 && block::material::is_opaque_cube(neighbor)
+            {
+                continue;
+            }
+            // BlockFluid.getBlockBrightness: the brighter of a cell and the one above it;
+            // the top face asks for the liquid's own cell.
+            let lit = if face.normal.y > 0 {
+                pos
+            } else {
+                pos + face.normal
+            };
+            let light = crate::lighting::max_sample(
+                terrain.brightness_sample(lit, 0),
+                terrain.brightness_sample(lit + IVec3::Y, 0),
+            );
+            let tile = if face.normal.y < 0 || (face.normal.y > 0 && !moving) {
+                still_tile
+            } else {
+                still_tile + 1
+            };
+            let (shade, tile) = Vertex::gpu_lit(face.shade, [light; 4], tile);
+            let base = self.vertices.len() as u32;
+            for corner in face.corners {
+                let [x, mut y, z] = corner;
+                if y > 0. {
+                    y = heights[match (x as i32, z as i32) {
+                        (0, 0) => 0,
+                        (1, 0) => 1,
+                        (1, 1) => 2,
+                        _ => 3,
+                    }];
+                }
+                let uv = if face.normal.y > 0 {
+                    if moving {
+                        let u = x - 0.5;
+                        let v = z - 0.5;
+                        // RenderBlocks centers flowing UVs between four repeated
+                        // 16-pixel sprites, with an eight-pixel rotation radius.
+                        [1. + u * c + v * s, 1. + v * c - u * s]
+                    } else {
+                        [x, z]
+                    }
+                } else if face.normal.y < 0 {
+                    [x, z]
+                } else {
+                    let u = match face.normal {
+                        IVec3::X => z,
+                        IVec3::NEG_X => 1. - z,
+                        IVec3::Z => 1. - x,
+                        _ => x,
+                    };
+                    [u.min(15.99 / 16.), (1. - y).min(15.99 / 16.)]
+                };
+                self.vertices.push(Vertex {
+                    #[cfg(debug_assertions)]
+                    prism: Default::default(),
+                    position_low: [0.; 3],
+                    position: (pos.as_vec3() + glam::Vec3::new(x, y, z)).to_array(),
+                    uv,
+                    tint: [1.; 3],
+                    shade,
+                    mode: if is_lava(fluid) { 37. } else { 11. },
+                    tile,
+                });
+            }
+            self.indices
+                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+    fn block_box(
+        &mut self,
+        terrain: &Terrain,
+        climate: &mut ColumnClimate,
+        pos: IVec3,
+        id: u8,
+        state: u8,
+        bb: BoundingBox,
+    ) {
+        for face in &FACES {
+            let axis = if face.normal.x != 0 {
+                0
+            } else if face.normal.y != 0 {
+                1
+            } else {
+                2
+            };
+            let positive = face.normal[axis] > 0;
+            let boundary = if positive {
+                (bb.max[axis] - 1.).abs() < 1e-9
+            } else {
+                bb.min[axis].abs() < 1e-9
+            };
+            if boundary && !face_visible(id, terrain.block(pos + face.normal)) {
+                continue;
+            }
+            let Some((tile, tint, mode)) = face_material(terrain, climate, pos, id, state, face)
+            else {
+                continue;
+            };
+            let base = self.vertices.len() as u32;
+            let light = terrain.face_light_corners(pos, id, face.normal, &face.corners, !boundary);
+            let flip = flipped_u(id, state, face.normal);
+            for (corner, samples) in face.corners.into_iter().zip(light) {
+                let p = bb.min.as_vec3() + glam::Vec3::from_array(corner) * bb.size().as_vec3();
+                let mut uv = face_uv(face.normal, p);
+                if flip {
+                    uv[0] = 1. - uv[0];
+                }
+                let (shade, tile) = Vertex::gpu_lit(face.shade, samples, u32::from(tile));
+                self.vertices.push(Vertex {
+                    #[cfg(debug_assertions)]
+                    prism: Default::default(),
+                    position_low: [0.; 3],
+                    position: (pos.as_vec3() + p).to_array(),
+                    uv,
+                    tint,
+                    shade,
+                    mode,
+                    tile,
+                });
+            }
+            self.indices
+                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+
+    fn crossed_plant(&mut self, pos: IVec3, tile: u32, tint: [f32; 3], sample: u8) {
+        let (shade, tile) = Vertex::gpu_lit(1., [sample; 4], tile);
+        for corners in [
+            [[0., 0., 0.], [1., 0., 1.], [1., 1., 1.], [0., 1., 0.]],
+            [[1., 0., 0.], [0., 0., 1.], [0., 1., 1.], [1., 1., 0.]],
+        ] {
+            for order in [[0, 1, 2, 3], [1, 0, 3, 2]] {
+                let base = self.vertices.len() as u32;
+                for (index, uv) in order
+                    .into_iter()
+                    .zip([[0., 1.], [1., 1.], [1., 0.], [0., 0.]])
+                {
+                    self.vertices.push(Vertex {
+                        #[cfg(debug_assertions)]
+                        prism: Default::default(),
+                        position_low: [0.; 3],
+                        position: (pos.as_vec3() + {
+                            let mut p = glam::Vec3::from_array(corners[index]);
+                            p.x = 0.5 + (p.x - 0.5) * 0.9;
+                            p.z = 0.5 + (p.z - 0.5) * 0.9;
+                            p
+                        })
+                        .to_array(),
+                        uv,
+                        tint,
+                        shade,
+                        mode: 0.,
+                        tile,
+                    });
+                }
+                self.indices
+                    .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        }
+    }
+}
+
+pub(crate) fn plant(id: u8, state: u8) -> Option<(u32, [f32; 3])> {
+    let tile = match id {
+        block::TALL_GRASS => match state {
+            0 => 55,
+            2 => 56,
+            _ => 39,
+        },
+        block::DEAD_BUSH => 55,
+        block::SAPLING => match state & 3 {
+            1 => 63,
+            2 => 79,
+            _ => 15,
+        },
+        block::DANDELION => 13,
+        block::POPPY => 12,
+        block::BROWN_MUSHROOM => 29,
+        block::RED_MUSHROOM => 28,
+        block::SUGAR_CANES => 73,
+        block::WHEAT => 88 + u32::from(state.min(7)),
+        _ => return None,
+    };
+    Some((
+        tile,
+        if id == block::TALL_GRASS && state != 0 {
+            [0.57, 0.79, 0.32]
+        } else {
+            [1.; 3]
+        },
+    ))
+}
+
+// BlockChest.getBlockTexture: Beta chests use terrain atlas halves, not tile entities.
+fn chest_texture(t: &Terrain, p: IVec3, normal: IVec3) -> u8 {
+    if normal.y != 0 {
+        return 25;
+    }
+    let north = p + IVec3::NEG_Z;
+    let south = p + IVec3::Z;
+    let west = p + IVec3::NEG_X;
+    let east = p + IVec3::X;
+    let chest = |q| t.block(q) == block::CHEST;
+    let opaque = |q| block::material::is_opaque_cube(t.block(q));
+    if chest(north) || chest(south) {
+        if normal.z != 0 {
+            return 26;
+        }
+        let other = if chest(north) { north } else { south };
+        let mut front = IVec3::X;
+        if (opaque(east) || opaque(other + IVec3::X)) && !opaque(west) && !opaque(other - IVec3::X)
+        {
+            front = IVec3::NEG_X;
+        }
+        let mut half = if chest(north) { -1 } else { 0 };
+        if normal == IVec3::NEG_X {
+            half = -1 - half;
+        }
+        ((if normal == front { 42 } else { 58 }) + half) as u8
+    } else if chest(west) || chest(east) {
+        if normal.x != 0 {
+            return 26;
+        }
+        let other = if chest(west) { west } else { east };
+        let mut front = IVec3::Z;
+        if (opaque(south) || opaque(other + IVec3::Z))
+            && !opaque(north)
+            && !opaque(other - IVec3::Z)
+        {
+            front = IVec3::NEG_Z;
+        }
+        let mut half = if chest(west) { -1 } else { 0 };
+        if normal == IVec3::Z {
+            half = -1 - half;
+        }
+        ((if normal == front { 42 } else { 58 }) + half) as u8
+    } else {
+        let mut front = IVec3::Z;
+        if opaque(south) && !opaque(north) {
+            front = IVec3::NEG_Z;
+        }
+        if opaque(west) && !opaque(east) {
+            front = IVec3::X;
+        }
+        if opaque(east) && !opaque(west) {
+            front = IVec3::NEG_X;
+        }
+        if normal == front { 27 } else { 26 }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,116 @@
+use super::*;
+use std::sync::Arc;
+
+#[test]
+fn block_scenes_match_java() {
+    let data: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../data/vanilla-special-block-scenes.json"
+    ))
+    .unwrap();
+    for scene in data["scenes"].as_array().unwrap() {
+        let blocks: Vec<[i32; 5]> = serde_json::from_value(scene["blocks"].clone()).unwrap();
+        let mut terrain = Terrain::empty();
+        let cx = blocks[0][2].div_euclid(16);
+        let cz = blocks[0][4].div_euclid(16);
+        for x in cx - 1..=cx + 1 {
+            for z in cz - 1..=cz + 1 {
+                let mut chunk = crate::chunk::Chunk::new();
+                Arc::make_mut(&mut chunk).sky_light.inner.fill(255);
+                terrain.chunks.insert((x, z), chunk);
+            }
+        }
+        for &[id, meta, x, y, z] in &blocks {
+            let chunk = terrain
+                .chunks
+                .entry((x.div_euclid(16), z.div_euclid(16)))
+                .or_insert_with(crate::chunk::Chunk::new);
+            Arc::make_mut(chunk).set_block(IVec3::new(x, y, z), id as u8, meta as u8);
+        }
+        let [id, meta, x, y, z] = blocks[0];
+        let mut mesh = Mesh::default();
+        assert!(append(
+            &mut mesh,
+            &terrain,
+            IVec3::new(x, y, z),
+            id as u8,
+            meta as u8
+        ));
+        let want: Vec<CapturedVertex> = serde_json::from_value(scene["vertices"].clone()).unwrap();
+        assert_eq!(mesh.vertices.len(), want.len(), "{}", scene["name"]);
+        // Face order is stable in the original renderer and baked quads.
+        for (i, (got, (x, y, z, u, v, color))) in mesh.vertices.iter().zip(want).enumerate() {
+            for (got, want) in got.position.into_iter().chain(got.uv).zip([x, y, z, u, v]) {
+                assert!(
+                    (got - want).abs() < 8e-6,
+                    "{} vertex {i}: {got} vs {want}",
+                    scene["name"]
+                );
+            }
+            for (channel, byte) in got.tint.into_iter().zip((color as u32).to_le_bytes()) {
+                assert_eq!(
+                    (channel
+                        * got
+                            .lit_shade(terrain.lighting.sky_subtracted, terrain.lighting.dimension)
+                        * 255.)
+                        .round() as u8,
+                    byte,
+                    "{} lighting",
+                    scene["name"]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn item_models_use_item_bounds() {
+    for (id, count, min, max) in [
+        (77, 24, [0.3125, 0.375, 0.375], [0.6875, 0.625, 0.625]),
+        (78, 24, [0., 0., 0.], [1., 0.125, 1.]),
+        (53, 48, [0., 0., 0.], [1., 1., 1.]),
+        (67, 48, [0., 0., 0.], [1., 1., 1.]),
+    ] {
+        let mesh = inventory_shape(id, 0).unwrap();
+        assert_eq!(mesh.vertices.len(), count);
+        assert_eq!(
+            mesh.vertices
+                .iter()
+                .map(|v| Vec3::from_array(v.position))
+                .fold(Vec3::splat(f32::INFINITY), Vec3::min),
+            Vec3::from_array(min)
+        );
+        assert_eq!(
+            mesh.vertices
+                .iter()
+                .map(|v| Vec3::from_array(v.position))
+                .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max),
+            Vec3::from_array(max)
+        );
+        assert!(std::ptr::eq(mesh, inventory_shape(id, 15).unwrap()));
+        let now = std::time::Instant::now();
+        let mut entities = crate::entities::Entities::default();
+        entities
+            .apply(
+                crate::entities::Update::Spawn {
+                    id: 1,
+                    kind: crate::entities::Kind::Item {
+                        id: i16::from(id),
+                        damage: 0,
+                        count: 1,
+                    },
+                    position: glam::DVec3::ZERO,
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Default::default(),
+                },
+                now,
+            )
+            .unwrap();
+        let dropped = crate::entity_mesh::build(&entities, now, 0.);
+        assert_eq!(
+            dropped.vertices.len(),
+            count,
+            "dropped item {id} used world geometry"
+        );
+    }
+}

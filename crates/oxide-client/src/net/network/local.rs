@@ -1,0 +1,467 @@
+//! The session over a native singleplayer world: ticking it, mirroring its entities, and passing
+//! the player's state and clicks to it with no packets.
+
+use super::*;
+
+impl Session {
+    /// Native singleplayer: a session playing `world` itself.
+    pub fn singleplayer(mut world: LocalWorld) -> Self {
+        let mut session = Self::blank(None);
+        let player = &world.player;
+        session.spawn = Some(Pose {
+            feet: player.feet,
+            yaw: player.yaw,
+            pitch: player.pitch,
+        });
+        session.health = player.health;
+        session.inventory.slots = player.slots;
+        session.seed = Some(world.seed());
+        session.spawn_point = world.spawn;
+        session.world_time = world.time;
+        session.raining = world.weather.wet() && !world.in_nether();
+        session.dimension = world.player.dimension;
+        session.entities.own_id = Some(1);
+        session.entities.own_feet = player.feet;
+        session.terrain = std::mem::replace(&mut world.terrain, Terrain::empty());
+        session.terrain.width = ((session.terrain.chunks.len() as f32).sqrt() * 16.).max(16.);
+        world.changed.clear();
+        world.edited.clear();
+        session.local = Some(Box::new(world));
+        session
+    }
+    /// The singleplayer world's loading screen after a portal: its title and percentage.
+    pub fn travelling(&self) -> Option<(&'static str, u8)> {
+        self.local.as_ref().and_then(|world| world.building())
+    }
+
+    /// The singleplayer world's portal timer, which decides travel.
+    pub fn local_portal_time(&self) -> Option<(f32, f32)> {
+        self.local.as_ref().map(|world| world.portal_time)
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.local.is_some()
+    }
+
+    /// World.difficultySetting follows the options every tick in singleplayer.
+    pub fn set_difficulty(&mut self, difficulty: u8) {
+        if let Some(world) = &mut self.local {
+            world.difficulty = difficulty;
+        }
+    }
+    /// RenderGlobal.loadRenderers hands the graphics setting to the leaves block.
+    pub fn set_fancy(&mut self, fancy: bool) {
+        if let Some(world) = &mut self.local {
+            world.fancy = fancy;
+        }
+    }
+    /// RenderGlobal's renderer grid, in chunks either side, asks the local world for chunks.
+    pub fn set_view(&mut self, chunks: i32, retention: i32) {
+        if let Some(world) = &mut self.local {
+            world.set_view(chunks, retention);
+        }
+    }
+    /// Runs `f` on the local world with the session's terrain in it, then shows what changed.
+    pub(super) fn with_world<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self, &mut LocalWorld) -> R,
+    ) -> Option<R> {
+        let mut world = self.local.take()?;
+        std::mem::swap(&mut self.terrain, &mut world.terrain);
+        let result = f(self, &mut world);
+        std::mem::swap(&mut self.terrain, &mut world.terrain);
+        for key in std::mem::take(&mut world.changed) {
+            dirty_chunk(&mut self.dirty, key);
+        }
+        self.dirty.merge(std::mem::take(&mut world.edited));
+        for (p, seed) in std::mem::take(&mut world.strikes) {
+            self.strikes += 1;
+            self.strike(self.strikes, p.as_dvec3(), Some(seed));
+        }
+        if world.time != self.world_time || self.paused {
+            self.world_time = world.time;
+            self.time_received = Instant::now();
+        }
+        self.raining = world.weather.wet() && !world.in_nether();
+        self.storm = if world.in_nether() {
+            [0.; 2]
+        } else {
+            [
+                world.weather.rain,
+                world.weather.thunder * world.weather.rain,
+            ]
+        };
+        self.dimension = world.player.dimension;
+        self.local = Some(world);
+        Some(result)
+    }
+    /// Minecraft.runGameLoop: load nearby chunks, run due ticks unless paused, then update lighting.
+    pub(super) fn run_local(&mut self) -> Result<()> {
+        let result = self
+            .with_world(|session, world| {
+                world.player.slots = session.inventory.slots;
+                world.selected = session.inventory.selected;
+                world.riding_input = session.riding_motion;
+                let stream_started = Instant::now();
+                world.stream(Duration::from_millis(8))?;
+                let now = Instant::now();
+                let mut timing = crate::frame_metrics::LocalTiming {
+                    stream_ms: (now - stream_started).as_secs_f64() * 1000.,
+                    ..world.generation_timing()
+                };
+                // After a portal the world waits while its terrain is built, as Beta's loading
+                // screen did.
+                if world.building().is_some() {
+                    world.build_some(Duration::from_millis(30))?;
+                    session.next_tick = Instant::now();
+                    timing.stream_ms += now.elapsed().as_secs_f64() * 1000.;
+                } else if session.paused {
+                    session.next_tick = now;
+                } else {
+                    timing.ticks =
+                        run_local_tick_batch(&mut session.next_tick, now, || world.tick())?;
+                    timing.tick_ms = now.elapsed().as_secs_f64() * 1000.;
+                }
+                let light_started = Instant::now();
+                world.light();
+                timing.light_ms = light_started.elapsed().as_secs_f64() * 1000.;
+                session.local_timing = timing;
+                // Pickups land in the inventory, as InventoryPlayer is the world's own.
+                if session.inventory.slots != world.player.slots {
+                    session.inventory.set_player_slots(world.player.slots);
+                }
+                world.show_window(&mut session.inventory);
+                Ok(())
+            })
+            .unwrap_or(Ok(()));
+        self.show_entities();
+        result
+    }
+    /// The local world's items and falling blocks into the entity store, drawn between the
+    /// last two ticks; picked-up items fly to the player (EntityPickupFX) with a pop.
+    pub(super) fn show_entities(&mut self) {
+        let Some(world) = &mut self.local else {
+            return;
+        };
+        let ticked = self.next_tick - Duration::from_millis(50);
+        for (id, picked) in std::mem::take(&mut world.gone) {
+            if !picked {
+                let _ = self
+                    .entities
+                    .apply(crate::entities::Update::Remove(id), ticked);
+                continue;
+            }
+            if let Some(entity) = self.entities.tracked.get(&id) {
+                let pitch =
+                    ((self.sound_random.float() - self.sound_random.float()) * 0.7 + 1.) * 2.;
+                let at = entity.current_position();
+                if self.sounds.len() < 512 {
+                    self.sounds
+                        .push(crate::sound_rules::Sound::new("random.pop", 0.2, pitch, at));
+                }
+                // EntityItem.onCollideWithPlayer: picking up leather is "Cow Tipper".
+                if matches!(entity.kind, crate::entities::Kind::Item { id: 334, .. }) {
+                    self.collected_leather = true;
+                }
+            }
+            self.entities.collect(id, 1, Instant::now());
+        }
+        // Entity.isBurning, which DataWatcher 0's first bit carries in multiplayer.
+        for (&id, entity) in &world.entities {
+            if let Some(e) = self.entities.tracked.get_mut(&id) {
+                let flags = e.metadata.entry(0).or_default();
+                *flags = (*flags & !1) | u8::from(entity.fire > 0);
+            }
+        }
+        for (&id, entity) in &world.entities {
+            let at = (entity.previous, entity.position);
+            if let crate::world_entities::Kind::Arrow(a) = &entity.kind {
+                let yaw = (a.previous_yaw.to_radians(), entity.yaw.to_radians());
+                let pitch = (a.previous_pitch.to_radians(), entity.pitch.to_radians());
+                self.entities.mirror(id, entity.shown(), at, yaw.1, ticked);
+                self.entities.aim(id, yaw, pitch);
+                continue;
+            }
+            let Some(l) = entity.living() else {
+                // A painting faces its wall, as the multiplayer spawn turns it.
+                let turned = matches!(
+                    entity.kind,
+                    crate::world_entities::Kind::Painting { .. }
+                        | crate::world_entities::Kind::Boat(_)
+                        | crate::world_entities::Kind::Minecart(_)
+                );
+                let yaw = if turned {
+                    entity.yaw.to_radians()
+                } else {
+                    entity.yaw
+                };
+                self.entities.mirror(id, entity.shown(), at, yaw, ticked);
+                let rock = match &entity.kind {
+                    crate::world_entities::Kind::Boat(b) => (b.since_hit, b.damage, b.rock),
+                    crate::world_entities::Kind::Minecart(m) => (m.since_hit, m.damage, m.rock),
+                    _ => (0, 0, 1),
+                };
+                if let Some(e) = self.entities.tracked.get_mut(&id) {
+                    e.rock = rock;
+                }
+                continue;
+            };
+            self.entities
+                .mirror(id, entity.shown(), at, entity.yaw.to_radians(), ticked);
+            let pair = |a: f32, b: f32| (a.to_radians(), b.to_radians());
+            self.entities.pose(
+                id,
+                crate::entities::LivingPose {
+                    yaw: pair(l.previous_yaw, entity.yaw),
+                    pitch: pair(l.previous_pitch, entity.pitch),
+                    body_yaw: pair(l.previous_body_yaw, l.body_yaw),
+                    limb_phase: (l.previous_limb_phase, l.limb_phase),
+                    limb_amount: (l.previous_limb_amount, l.limb_amount),
+                    hurt: l.hurt_time.clamp(0, 255) as u8,
+                    death: (l.health <= 0).then_some(l.death_time.clamp(0, 255) as u8),
+                    flags: l.flags,
+                    health: l.health.clamp(0, 255) as u8,
+                    squish: (l.previous_squish, l.squish),
+                    squid: [l.squid.tentacle, l.squid.pitch, l.squid.roll],
+                    fuse: l.fuse,
+                    wolf: l.wolf_pose(),
+                    powered: l.powered,
+                },
+            );
+        }
+        // Riders sit on their mounts, the player too.
+        for (&id, entity) in &world.entities {
+            if let Some(e) = self.entities.tracked.get_mut(&id) {
+                e.riding = entity.riding;
+            }
+        }
+        self.vehicle = world
+            .vehicle
+            .filter(|v| self.entities.tracked.contains_key(v));
+        self.hook = world.hook.filter(|h| self.entities.tracked.contains_key(h));
+        let caught = std::mem::take(&mut world.fish_caught);
+        if caught > 0 && self.statistics.len() < 4096 {
+            self.statistics.push((2025, caught));
+        }
+        self.flew_pig |= std::mem::take(&mut world.flew_pig);
+        for (id, status) in std::mem::take(&mut world.statuses) {
+            if let Some(entity) = world.entities.get(&id)
+                && matches!(status, 6 | 7)
+                && self.tames.len() < 64
+            {
+                self.tames.push((entity.position, status == 7));
+            }
+        }
+        for (p, instrument, pitch) in std::mem::take(&mut world.notes) {
+            let center = p.as_dvec3() + glam::DVec3::splat(0.5);
+            if let Some(sound) = crate::sound_rules::note(instrument, pitch, center)
+                && self.sounds.len() < 512
+            {
+                self.sounds.push(sound);
+            }
+            note_particle(&mut self.particles, p, pitch);
+        }
+        for sound in std::mem::take(&mut world.sounds) {
+            if self.sounds.len() < 512 {
+                self.sounds.push(sound);
+            }
+        }
+        let effects = std::mem::take(&mut world.effects);
+        self.push += std::mem::take(&mut world.push);
+        self.shove += std::mem::take(&mut world.shove);
+        if let Some(velocity) = world.knocked.take() {
+            self.velocity = Some(velocity);
+        }
+        for explosion in std::mem::take(&mut world.explosions) {
+            if self.explosions.len() < 64 {
+                self.explosions.push(explosion);
+            }
+        }
+        for particle in std::mem::take(&mut world.particles) {
+            if self.particles.len() < 4000 {
+                self.particles.push(particle);
+            }
+        }
+        let must_close = std::mem::take(&mut world.must_close);
+        // Beds: the sleeping view, standing up beside the bed, and their chat lines.
+        self.sleeping = world.player.sleeping.then_some(world.bed).flatten();
+        self.sleep_timer = i32::from(world.player.sleep_timer);
+        if let Some(feet) = world.moved.take() {
+            let pose = Pose {
+                feet,
+                yaw: world.player.yaw,
+                pitch: world.player.pitch,
+            };
+            self.entities.own_feet = feet;
+            self.correction = Some(pose);
+        }
+        let messages = std::mem::take(&mut world.messages);
+        for message in messages {
+            self.chat.push_back((message.to_owned(), Instant::now()));
+            while self.chat.len() > 100 {
+                self.chat.pop_front();
+            }
+        }
+        // The player: health for the HUD, hurt and death, and the burning flag.
+        let now = Instant::now();
+        let health = world.player.health;
+        let events = std::mem::take(&mut world.player_events);
+        let burning = world.player.fire > 0;
+        if health != self.health {
+            self.damage_feedback.health(self.health, health, now);
+            self.health = health;
+        }
+        self.entities.own_flags = (self.entities.own_flags & !1) | u8::from(burning);
+        let feet = self.entities.own_feet;
+        for event in events {
+            use crate::local_world::PlayerEvent;
+            let status = match event {
+                PlayerEvent::Hurt => 2,
+                PlayerEvent::Died => 3,
+                PlayerEvent::Fizz => {
+                    let pitch = 1.6 + (self.sound_random.float() - self.sound_random.float()) * 0.4;
+                    self.queue_sound(crate::sound_rules::Sound::new(
+                        "random.fizz",
+                        0.7,
+                        pitch,
+                        feet,
+                    ));
+                    continue;
+                }
+            };
+            self.damage_feedback.hurt(now);
+            let player = crate::entities::Kind::Player(String::new());
+            if let Some(sound) =
+                crate::sound_rules::entity(&player, status, feet, &mut self.sound_random)
+            {
+                self.queue_sound(sound);
+            }
+        }
+        if must_close && self.inventory.window.is_some() {
+            // The container is gone or too far: EntityPlayer.onUpdate closes the screen.
+            let _ = self.close_window_as(true);
+        }
+        for (id, p, data) in effects {
+            self.effect(id, p, data);
+        }
+    }
+
+    /// Native singleplayer: the player's motion, for knockback, and whether motionY is below
+    /// zero, as it is falling or standing, for the extra point of damage it hits with.
+    pub fn set_motion(&mut self, velocity: DVec3) {
+        if let Some(world) = &mut self.local {
+            world.falling = velocity.y < 0.;
+            world.motion = velocity;
+        }
+    }
+    /// The singleplayer world's level folder.
+    pub fn local_dir(&self) -> Option<std::path::PathBuf> {
+        self.local.as_ref().map(|world| world.dir.clone())
+    }
+    /// SinglePlayerCommands' settings for the world's next ticks.
+    pub fn set_cheats(&mut self, cheats: crate::local_world::Cheats) {
+        if let Some(world) = &mut self.local {
+            world.cheats = cheats;
+        }
+    }
+    /// WorldInfo.getWorldTime and setWorldTime in singleplayer.
+    pub fn local_time(&self) -> Option<i64> {
+        self.local.as_ref().map(|world| world.time)
+    }
+    pub fn set_local_clock(&mut self, time: i64) {
+        self.with_world(|_, world| world.time = time);
+    }
+    /// HowManyItems in singleplayer: InventoryPlayer.addItemStackToInventory, losing what
+    /// doesn't fit.
+    pub fn give_local(&mut self, mut stack: crate::inventory::ItemStack) {
+        let mut slots = self.inventory.slots;
+        crate::local_world::give(&mut slots, &mut stack);
+        self.inventory.set_player_slots(slots);
+    }
+    /// HowManyItems' day and night buttons: the next morning, or the next nightfall.
+    pub fn set_local_time(&mut self, night: bool) {
+        self.with_world(|_, world| {
+            let next = world.time + 24000;
+            world.time = next - next % 24000 + if night { 13000 } else { 0 };
+        });
+    }
+    /// HowManyItems' rain button: WorldInfo's rain and thunder both turned over.
+    pub fn toggle_local_rain(&mut self) {
+        self.with_world(|_, world| {
+            world.weather.thundering = !world.weather.thundering;
+            world.weather.raining = !world.weather.raining;
+        });
+    }
+    /// HowManyItems' heal button; the client player's air is the caller's.
+    pub fn heal_local(&mut self) {
+        self.with_world(|_, world| world.cheat_heal());
+    }
+    /// Singleplayer's own edit of the open window's slots, kept in what it shows.
+    pub fn edit_local_window(
+        &mut self,
+        edit: impl FnMut(&mut Option<crate::inventory::ItemStack>),
+    ) {
+        self.inventory.edit_window(edit);
+        self.with_world(|session, world| world.store_window(&session.inventory));
+    }
+    /// Native singleplayer: the player's fallDistance and air, which the save keeps.
+    pub fn set_falling(&mut self, fall_distance: f32, air: i16) {
+        if let Some(world) = &mut self.local {
+            (world.player.fall_distance, world.player.air) = (fall_distance, air);
+        }
+    }
+    /// Native singleplayer: the fallDistance, air and motion the save had.
+    pub fn saved_movement(&self) -> Option<(f32, i16, DVec3)> {
+        let player = &self.local.as_ref()?.player;
+        Some((player.fall_distance, player.air, player.motion))
+    }
+    /// Native singleplayer: the player's ySize, how far its posY dips.
+    pub fn set_eye_dip(&mut self, y_size: f32) {
+        if let Some(world) = &mut self.local {
+            world.y_size = y_size;
+        }
+    }
+    /// Damage the movement code found in native singleplayer: drowning (false) and falls
+    /// (true), applied in the world's next tick.
+    pub fn hurt_local(&mut self, harm: &[(i32, bool)]) {
+        if let Some(world) = &mut self.local {
+            for &(amount, fall) in harm {
+                world.queue_movement_damage(amount, fall);
+            }
+        }
+    }
+
+    /// PlayerControllerSP: digging and using blocks act on the world at once.
+    pub(super) fn interact_local(&mut self, command: crate::interactions::Command) {
+        use crate::interactions::Command;
+        self.with_world(|session, world| match command {
+            Command::Dig { status, hit } => {
+                if let Some(broken) = world.dig(status, hit, &mut session.inventory)
+                    && session.changes.len() < 4096
+                {
+                    session.changes.push((hit.pos, broken, (0, 0)));
+                }
+            }
+            Command::Use(Some(hit)) => world.place(hit, &mut session.inventory),
+            // Minecraft.clickMouse(1) at air: sendUseItem.
+            Command::Use(None) => world.use_item(&mut session.inventory),
+            // At an entity: PlayerController.interactWithEntity, then sendUseItem too.
+            Command::Entity { id, attack: false } => {
+                world.use_on_entity(id, &mut session.inventory);
+                world.use_item(&mut session.inventory);
+            }
+            Command::Entity { id, attack: true } => world.attack_entity(id, &mut session.inventory),
+            Command::Hit(_) | Command::Mining(_) | Command::Release => {}
+        });
+    }
+
+    /// World.saveWorld(true) when leaving a singleplayer world.
+    pub fn save_local(&mut self) -> Result<()> {
+        let slots = self.inventory.slots;
+        self.with_world(|_, world| {
+            world.player.slots = slots;
+            world.save(true)
+        })
+        .unwrap_or(Ok(()))
+    }
+}

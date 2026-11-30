@@ -1,0 +1,261 @@
+use super::*;
+
+#[test]
+#[ignore = "requires local Java PCM oracle and user-owned Ogg resources"]
+fn compare_java_ogg_pcm() {
+    let root = std::path::PathBuf::from(std::env::var("OXIDE_OGG_ROOT").expect("OXIDE_OGG_ROOT"));
+    let oracle = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/audio-investigation");
+    let mut differences = 0;
+    let mut clips = 0;
+    let mut sample_count = 0;
+    for line in std::fs::read_to_string(oracle.join("java-clips.tsv"))
+        .unwrap()
+        .lines()
+    {
+        let fields: Vec<_> = line.split('\t').collect();
+        if fields.len() != 4 {
+            continue;
+        }
+        let source = decode_clip(std::fs::read(root.join(fields[0])).unwrap()).unwrap();
+        let samples: Vec<_> = source.collect();
+        let expected: usize = fields[3].parse().unwrap();
+        if samples.len() != expected {
+            differences += 1;
+            println!("{} Java={} Rust={}", fields[0], expected, samples.len());
+        }
+        let pcm =
+            std::fs::read(oracle.join("java-pcm").join(format!("{}.pcm", fields[0]))).unwrap();
+        let expected_pcm = pcm
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| i16::from_le_bytes(b));
+        for (i, (sample, expected)) in samples.iter().zip(expected_pcm).enumerate() {
+            let actual = (sample * 32768.) as i32;
+            assert!(
+                (actual - i32::from(expected)).abs() <= 1,
+                "{} PCM sample {i}: {actual} vs {expected}",
+                fields[0]
+            );
+        }
+        clips += 1;
+        sample_count += samples.len();
+    }
+    assert!(clips > 0, "Java oracle exported no clips");
+    assert_eq!(differences, 0, "decoded lengths must match JOrbis");
+    println!(
+        "Verified {clips} clips, {sample_count} PCM samples against JOrbis (maximum error: one 16-bit unit)"
+    );
+}
+
+#[test]
+fn fishing_line_reaches_hand() {
+    let mut m = Mesh::default();
+    let eyes = DVec3::new(0., 65.62, 0.);
+    fishing_line(&mut m, eyes, 0., 0., 0., 0., false, DVec3::new(0., 63., 5.));
+    assert_eq!(m.vertices.len(), 16 * 4);
+    let first = Vec3::from_array(m.vertices[0].position);
+    let last = Vec3::from_array(m.vertices[63].position);
+    assert!(first.distance(Vec3::new(0., 63.25, 5.)) < 1e-5);
+    let hand = Vec3::new(-0.5, 65.65, 0.8);
+    assert!(last.distance(hand) < 1e-4, "{last}");
+    assert!(m.vertices.iter().all(|v| v.mode == 10. && v.uv[1] == 1.));
+}
+
+#[test]
+fn outline_edges_follow_box() {
+    let mut m = Mesh::default();
+    let b = BoundingBox {
+        min: DVec3::new(1., 2., 3.),
+        max: DVec3::new(2., 2.5, 4.),
+    };
+    outline(&mut m, b);
+    assert_eq!((m.vertices.len(), m.indices.len()), (48, 144));
+    let corner = |p: Vec3| (0..3).all(|i| p[i] == b.min[i] as f32 || p[i] == b.max[i] as f32);
+    for edge in m.vertices.chunks(4) {
+        let [s0, s1, e0, e1] = [0, 1, 2, 3].map(|i| Vec3::from_array(edge[i].position));
+        assert!(s0 == s1 && e0 == e1 && corner(s0) && corner(e0));
+        assert_eq!(s0 + Vec3::from_array(edge[0].tint), e0);
+        assert_eq!(e0 + Vec3::from_array(edge[2].tint), s0);
+        assert_eq!(
+            edge.iter().map(|v| v.uv[0]).collect::<Vec<_>>(),
+            [-1., 1., -1., 1.]
+        );
+    }
+}
+
+#[test]
+fn cracks_follow_connected_models() {
+    use glam::IVec3;
+    let mut terrain = Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    let pos = IVec3::new(8, 1, 8);
+    for (id, meta) in [
+        (54, 0),
+        (85, 0),
+        (69, 1),
+        (69, 9),
+        (63, 3),
+        (68, 4),
+        (44, 0),
+    ] {
+        terrain.set_remote_block(pos, id, meta);
+        terrain.set_remote_block(pos + IVec3::X, 85, 0);
+        let hit = BlockHit {
+            pos,
+            face: 1,
+            state: (id, meta),
+            bounds: crate::shapes::selection(pos, id, meta).unwrap(),
+            distance: 2.,
+        };
+        let first = breaking_mesh(&terrain, hit, 0);
+        assert!(!first.indices.is_empty(), "block {id}:{meta}");
+        for stage in 0..10 {
+            let mesh = breaking_mesh(&terrain, hit, stage);
+            assert_eq!(mesh.indices, first.indices);
+            for (v, initial) in mesh.vertices.iter().zip(&first.vertices) {
+                assert_eq!(v.position, initial.position);
+                assert_eq!(v.uv, initial.uv);
+                assert_eq!(v.tile, 240 + u32::from(stage));
+                assert_eq!(v.mode, 9.);
+                assert!(v.uv.iter().all(|u| u.is_finite() && (0. ..=1.).contains(u)));
+            }
+        }
+        if matches!(id, 85 | 69 | 63) {
+            assert!(first.vertices.len() > 24, "block {id} must use its model");
+        }
+    }
+}
+
+#[test]
+fn pickup_pitch_matches_resampling() {
+    use rodio::{buffer::SamplesBuffer, source::UniformSourceIterator};
+    // At 44.1 kHz a short pop can end before a lazily applied pitch is
+    // reflected in the mixer's cached format. Compare actual sink output.
+    for pitch in [0.6_f32, 1.35, 2., 3.4] {
+        let samples: Vec<_> = (0..4410).map(|i| (i as f32 * 0.13).sin() * 0.5).collect();
+        let source = || {
+            crate::spatial_audio::Stereo::new(
+                SamplesBuffer::new(1, 44100, samples.clone()).speed(pitch.clamp(0.5, 2.)),
+                crate::spatial_audio::gains(),
+            )
+        };
+        let expected: Vec<_> = UniformSourceIterator::new(source(), 2, 48000)
+            .take(2000)
+            .collect();
+        let (mixer, output) = rodio::mixer::mixer(2, 48000);
+        let _sink = start_sound(&mixer, source(), 1., (2, 48000));
+        let actual: Vec<_> = output.take(expected.len()).collect();
+        assert_eq!(actual.len(), expected.len());
+        for (i, (a, b)) in actual.iter().zip(&expected).enumerate() {
+            assert!(
+                (a - b).abs() < 1e-6,
+                "pitch {pitch}, sample {i}: {a} != {b}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires user-owned legacy audio and a working output device"]
+fn local_audio_decodes_and_plays() {
+    let installation = crate::assets::configured_path(None);
+    let mut effects = Effects::new(None, installation.as_deref(), true);
+    assert!(effects.audio.is_some(), "No working audio output device");
+    let clips = crate::audio_assets::clips(&effects.roots, "step.stone");
+    assert!(!clips.is_empty(), "Install legacy step/stone audio first");
+    for clip in clips {
+        let source = decode_clip(clip).unwrap();
+        assert!(source.take(128).any(|sample| sample != 0.));
+    }
+    assert!(!effects.music.is_empty(), "Install legacy music first");
+    let file = std::fs::File::open(&effects.music[0]).unwrap();
+    let source = crate::legacy_vorbis::Vorbis::new(file).unwrap();
+    assert!(source.take(44100).any(|sample| sample != 0.));
+    effects.ui_click();
+    assert_eq!(effects.sinks.len(), 1);
+    assert_eq!(effects.sinks[0].sink.volume(), 0.25);
+    effects.sound("step.stone", 1., 1., DVec3::ZERO, DVec3::ZERO);
+    effects.next_music = std::time::Instant::now();
+    effects.update_music(false);
+    let sink = effects.music_sink.as_ref().expect("Music did not start");
+    for _ in 0..50 {
+        if !sink.get_pos().is_zero() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!sink.empty());
+    assert!(
+        !sink.get_pos().is_zero(),
+        "Output device did not consume music samples"
+    );
+    effects.update_music(true);
+    assert!(effects.music_sink.as_ref().unwrap().is_paused());
+    effects.set_volumes(0, 0);
+    assert_eq!(effects.music_sink.as_ref().unwrap().volume(), 0.);
+}
+
+#[test]
+#[ignore = "requires a user-owned complete Beta legacy resource installation"]
+fn sound_catalog_decodes() {
+    let installation = crate::assets::configured_path(None);
+    let roots = crate::audio_assets::discover(None, installation.as_deref());
+    let data: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../data/beta-sounds.json")).unwrap();
+    let mut names = std::collections::BTreeSet::new();
+    for b in data["blocks"].as_array().unwrap() {
+        names.insert(b["step"].as_str().unwrap());
+        names.insert(b["break"].as_str().unwrap());
+    }
+    for e in data["entities"].as_array().unwrap() {
+        for key in ["living", "hurt", "death"] {
+            if let Some(name) = e[key].as_str() {
+                names.insert(name);
+            }
+        }
+    }
+    names.extend([
+        "random.click",
+        "random.bow",
+        "random.door_open",
+        "random.door_close",
+        "random.fizz",
+        "random.explode",
+        "random.pop",
+        "random.splash",
+        "random.fuse",
+        "fire.fire",
+        "fire.ignite",
+        "liquid.water",
+        "portal.portal",
+        "note.harp",
+        "note.bd",
+        "note.snare",
+        "note.hat",
+        "note.bassattack",
+        "tile.piston.in",
+        "tile.piston.out",
+        "mob.wolf.bark",
+        "mob.wolf.growl",
+        "mob.wolf.whine",
+    ]);
+    let mut count = 0;
+    for name in &names {
+        let clips = crate::audio_assets::clips(&roots, name);
+        assert!(!clips.is_empty(), "Missing Java sound {name}");
+        for clip in clips {
+            let source = decode_clip(clip).unwrap_or_else(|| panic!("{name}: decode failed"));
+            assert!(
+                source.take(44100).any(|sample| sample != 0.),
+                "Silent clip: {name}"
+            );
+            count += 1;
+        }
+    }
+    println!(
+        "Decoded {count} local clips for {} Java sound names",
+        names.len()
+    );
+}

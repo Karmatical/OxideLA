@@ -1,0 +1,1027 @@
+//! Beta HUD in integer-scaled GUI pixels. There is no hunger/XP bar in Beta.
+use crate::{
+    inventory::{Inventory, ItemStack},
+    mesh::{self, Mesh, Vertex},
+};
+
+// FontRenderer's 32 display-list colours. The gold adjustment applies only to
+// list 6, not its shadow list 22; shadows divide integer channels by four.
+pub fn font_glyph(c: char) -> Option<u8> {
+    static GLYPHS: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
+    let glyphs = GLYPHS.get_or_init(|| {
+        let characters = include_str!("../../../../data/vanilla-font-characters.txt");
+        let mut table = vec![256; characters.chars().map(|c| c as usize).max().unwrap_or(0) + 1];
+        for (i, c) in characters.chars().enumerate() {
+            if table[c as usize] == 256 {
+                table[c as usize] = (i + 32) as u16;
+            }
+        }
+        table
+    });
+    glyphs
+        .get(c as usize)
+        .copied()
+        .filter(|&g| g < 256)
+        .map(|g| g as u8)
+}
+/// Tessellator.setNormal: (byte)(x * 128), (byte)(y * 127), (byte)(z * 127),
+/// sign-extended and ORed into one word that GL reads back as three bytes.
+/// x = +1 wraps to -128, so Beta lights the +X face as if it faced -X.
+fn tessellator_normal(normal: glam::Vec3) -> glam::Vec3 {
+    let byte = |value: f32, scale: f32| (value * scale) as i32 as i8 as i32 as u32;
+    let word = byte(normal.x, 128.) | byte(normal.y, 127.) << 8 | byte(normal.z, 127.) << 16;
+    let component = |i: u32| (f32::from((word >> (8 * i)) as u8 as i8) / 127.).max(-1.);
+    glam::Vec3::new(component(0), component(1), component(2))
+}
+
+/// GuiIngame/GuiContainer turn RenderHelper.enableStandardItemLighting 120° about X:
+/// 0.4 ambient plus 0.6 per light, on the icon's eye-space normal.
+fn gui_light(normal: glam::Vec3) -> f32 {
+    let turn = glam::Mat3::from_rotation_x(120_f32.to_radians());
+    let lights = [
+        glam::Vec3::new(0.2, 1., -0.7),
+        glam::Vec3::new(-0.2, 1., 0.7),
+    ];
+    let normal = normal.normalize();
+    let diffuse: f32 = lights
+        .iter()
+        .map(|&l| normal.dot(turn * l.normalize()).max(0.) * 0.6)
+        .sum();
+    (0.4 + diffuse).min(1.)
+}
+
+pub(crate) fn formatting_color(code: u8, shadow: bool) -> [f32; 3] {
+    let bright = ((code >> 3) & 1) * 85;
+    let mut rgb = [
+        ((code >> 2) & 1) * 170 + bright,
+        ((code >> 1) & 1) * 170 + bright,
+        (code & 1) * 170 + bright,
+    ];
+    if code == 6 && !shadow {
+        rgb[0] += 85;
+    }
+    if shadow {
+        rgb = rgb.map(|v| v / 4);
+    }
+    rgb.map(|v| f32::from(v) / 255.)
+}
+
+// Numeric sprite indices read from the local Beta item registry (gm.class).
+const ITEM_TILES: [u8; 104] = [
+    82, 98, 114, 5, 10, 21, 37, 7, 55, 23, 39, 66, 64, 80, 96, 112, 65, 81, 97, 113, 67, 83, 99,
+    115, 53, 71, 72, 68, 84, 100, 116, 8, 24, 40, 128, 129, 130, 131, 132, 9, 25, 41, 0, 16, 32,
+    48, 1, 17, 33, 49, 2, 18, 34, 50, 3, 19, 35, 51, 4, 20, 36, 52, 6, 87, 88, 26, 11, 42, 43, 74,
+    75, 76, 135, 104, 44, 56, 14, 136, 103, 77, 22, 57, 27, 58, 59, 30, 151, 167, 12, 54, 69, 70,
+    73, 89, 90, 78, 28, 13, 29, 45, 86, 92, 60, 93,
+];
+
+/// GuiInventory draws its player with the depth test and back faces culled; the HUD has no
+/// depth buffer, so this drops the faces turned away and draws box by box, far to near, an
+/// inner layer before the one around it. Boxes are the builders' runs of six faces; the flat
+/// held item is one piece, strips first and its face last. Fire (mode 11) goes over it all.
+fn far_to_near(doll: &Mesh) -> Vec<u32> {
+    let quads = doll.indices.as_chunks::<6>().0;
+    let point = |i: u32| glam::Vec3::from_array(doll.vertices[i as usize].position);
+    let middle = |q: &[u32; 6]| q.iter().map(|&i| point(i)).sum::<glam::Vec3>() / 6.;
+    let normal = |q: &[u32; 6]| (point(q[1]) - point(q[0])).cross(point(q[2]) - point(q[0]));
+    let mode = |q: &[u32; 6]| doll.vertices[q[0] as usize].mode;
+    let flat = |q: &[u32; 6]| matches!(mode(q), 16. | 17.);
+    let mut boxes = 0;
+    let group: Vec<usize> = quads
+        .iter()
+        .map(|q| {
+            if flat(q) {
+                0
+            } else {
+                boxes += 1;
+                (boxes - 1) / 6 + 1
+            }
+        })
+        .collect();
+    let mut sums = vec![(glam::Vec3::ZERO, 0., 0_u32); boxes.div_ceil(6) + 1];
+    for (q, &g) in quads.iter().zip(&group) {
+        sums[g].0 += middle(q);
+        sums[g].1 += normal(q).length();
+        sums[g].2 += 1;
+    }
+    let largest = quads
+        .iter()
+        .filter(|q| flat(q))
+        .map(|q| normal(q).length())
+        .fold(0., f32::max);
+    let mut keyed: Vec<_> = quads
+        .iter()
+        .zip(group)
+        .filter(|(q, _)| mode(q) == 11. || normal(q).z > 0.)
+        .map(|(q, g)| {
+            let (sum, size, count) = sums[g];
+            // Layers and armour share their box's centre: even, so the smaller goes first.
+            let depth = if mode(q) == 11. {
+                f32::MAX
+            } else {
+                (sum.z / count as f32 * 1024.).round()
+            };
+            let inner = if flat(q) && normal(q).length() > largest / 2. {
+                f32::MAX
+            } else {
+                middle(q).z
+            };
+            ((depth, size, g, inner), q)
+        })
+        .collect();
+    keyed.sort_by(|(a, _), (b, _)| {
+        a.0.total_cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then(a.2.cmp(&b.2))
+            .then(a.3.total_cmp(&b.3))
+    });
+    keyed.into_iter().flat_map(|(_, q)| *q).collect()
+}
+
+pub fn item_tile(stack: ItemStack) -> Option<u32> {
+    match stack.id {
+        351 => Some(
+            78 + u32::from(stack.damage.min(15) % 8) * 16 + u32::from(stack.damage.min(15) / 8),
+        ),
+        256..=359 => Some(u32::from(ITEM_TILES[usize::from(stack.id - 256)])),
+        2256..=2257 => Some(u32::from(stack.id - 2256 + 240)),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+pub struct Hud {
+    pub on_fire: bool,
+    pub health: i16,
+    pub cursor: [f32; 2],
+    pub look: Option<crate::player_appearance::Look>,
+    pub third_person: bool,
+    pub sleeping: bool,
+    /// EntityPlayer.sleepTimer, which darkens the screen.
+    pub sleep_timer: i32,
+    pub air: Option<i16>,
+    pub show_debug: bool,
+    pub flight_speed: Option<u16>,
+    pub debug: crate::debug_overlay::DebugOverlay,
+    /// How far into a portal the player is, this frame.
+    pub portal: f32,
+    /// Fancy graphics, which draw the vignette.
+    pub fancy: bool,
+    /// One less the brightness where the player stands, which the vignette eases toward.
+    pub darkness: f32,
+    /// GuiIngame.prevVignetteBrightness.
+    vignette: f32,
+    /// GuiIngame.recordPlaying and the ticks it still shows for.
+    record: (String, f32),
+    previous_health: i16,
+    flash: f32,
+    time: f32,
+}
+
+impl Hud {
+    pub fn new(health: i16) -> Self {
+        Self {
+            health,
+            previous_health: health,
+            ..Self::default()
+        }
+    }
+    /// GuiIngame.setRecordPlayingMessage, as RenderGlobal.playRecord words it.
+    pub fn now_playing(&mut self, record: &str) {
+        self.record = (format!("Now playing: C418 - {record}"), 60.);
+    }
+    pub fn advance(&mut self, seconds: f32, health: i16) {
+        self.time += seconds;
+        self.record.1 = (self.record.1 - seconds * 20.).max(0.);
+        // GuiIngame.renderVignette moves a hundredth of the way each frame; this is that at
+        // sixty frames a second.
+        let target = self.darkness.clamp(0., 1.);
+        self.vignette += (target - self.vignette) * (1. - 0.99_f32.powf(seconds * 60.));
+        self.flash = (self.flash - seconds).max(0.);
+        if health != self.health {
+            self.previous_health = self.health;
+            if health < self.health {
+                self.flash = 1.;
+            }
+            self.health = health;
+        }
+    }
+
+    /// EntityRenderer.rendererUpdateCount plus the partial tick, near enough.
+    pub fn ticks(&self) -> f32 {
+        self.time * 20.
+    }
+
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn build(
+        &self,
+        inventory: &Inventory,
+        size: (u32, u32),
+        glyph_widths: &[u8; 256],
+        player: Option<&crate::entities::Entity>,
+    ) -> (Mesh, Mesh) {
+        let (mut hud, crosshair, window) = self.build_layers(inventory, size, glyph_widths, player);
+        hud.append(window);
+        (hud, crosshair)
+    }
+
+    /// Vanilla draws GuiIngame (including chat) before the current GuiScreen.
+    /// `player` is the local player's entity, which the inventory draws.
+    pub fn build_layers(
+        &self,
+        inventory: &Inventory,
+        size: (u32, u32),
+        glyph_widths: &[u8; 256],
+        player: Option<&crate::entities::Entity>,
+    ) -> (Mesh, Mesh, Mesh) {
+        let scale = gui_size(size).0 as u32;
+        let (w, h) = (
+            (size.0 as f32 / scale as f32).ceil(),
+            (size.1 as f32 / scale as f32).ceil(),
+        );
+        let (left, bottom) = ((w / 2.).floor() - 91., h - 22.);
+        let mut b = Builder {
+            mesh: Mesh::default(),
+            scale: scale as f32,
+            glyph_widths,
+        };
+        // GuiIngame.renderVignette: the screen's edges darken where the player stands in the dark.
+        if self.fancy {
+            b.sprite([0., 0., w, h], [0., 0., 256., 256.], 49.);
+            let start = b.mesh.vertices.len() - 4;
+            for vertex in &mut b.mesh.vertices[start..] {
+                vertex.shade = self.vignette;
+            }
+        }
+        // GuiIngame.renderPumpkinBlur: looking out of a pumpkin worn as a helmet.
+        if !self.third_person
+            && inventory.slots[5].is_some_and(|s| s.id == u16::from(crate::block::PUMPKIN))
+        {
+            b.sprite([0., 0., w, h], [0., 0., 256., 256.], 50.);
+        }
+        // GuiIngame.renderPortalOverlay: the portal's texture over the screen, fading in.
+        if self.portal > 0. {
+            let mut alpha = self.portal;
+            if alpha < 1. {
+                alpha *= alpha;
+                alpha *= alpha;
+                alpha = alpha * 0.8 + 0.2;
+            }
+            b.quad(
+                [0., 0., w, h],
+                [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+                36.,
+                u32::from(
+                    crate::registry::block(crate::block::PORTAL)
+                        .unwrap()
+                        .textures[0][2]
+                        .unsigned_abs(),
+                ),
+                [1.; 3],
+            );
+            let start = b.mesh.vertices.len() - 4;
+            for vertex in &mut b.mesh.vertices[start..] {
+                vertex.shade = alpha;
+            }
+        }
+        b.sprite([left, bottom, 182., 22.], [0., 0., 182., 22.], 4.);
+        b.sprite(
+            [
+                left - 1. + f32::from(inventory.selected) * 20.,
+                h - 23.,
+                24.,
+                22.,
+            ],
+            [0., 22., 24., 22.],
+            4.,
+        );
+        let blink = self.flash > 0.5 && ((self.flash * 20.) as u32 / 3) % 2 == 1;
+        for heart in 0..10 {
+            let jitter = if self.health <= 4 {
+                (((self.time * 20.) as u32)
+                    .wrapping_mul(312871)
+                    .wrapping_add(heart * 17)
+                    >> (heart % 8))
+                    & 1
+            } else {
+                0
+            };
+            let pos = [left + heart as f32 * 8., h - 32. + jitter as f32, 9., 9.];
+            b.sprite(pos, [if blink { 25. } else { 16. }, 0., 9., 9.], 5.);
+            let threshold = (heart * 2 + 1) as i16;
+            if blink && self.previous_health >= threshold {
+                b.sprite(
+                    pos,
+                    [
+                        if self.previous_health == threshold {
+                            79.
+                        } else {
+                            70.
+                        },
+                        0.,
+                        9.,
+                        9.,
+                    ],
+                    5.,
+                );
+            }
+            if self.health >= threshold {
+                b.sprite(
+                    pos,
+                    [if self.health == threshold { 61. } else { 52. }, 0., 9., 9.],
+                    5.,
+                );
+            }
+        }
+        let armor = inventory.armor();
+        if let Some(air) = self.air {
+            let full = ((f32::from(air) - 2.) * 10. / 300.).ceil().max(0.) as u32;
+            let total = (f32::from(air) * 10. / 300.).ceil().max(0.) as u32;
+            for i in 0..total.min(10) {
+                b.sprite(
+                    [left + i as f32 * 8., h - 41., 9., 9.],
+                    [if i < full { 16. } else { 25. }, 18., 9., 9.],
+                    5.,
+                );
+            }
+        }
+        if armor > 0 {
+            for i in 0..10 {
+                let threshold = i * 2 + 1;
+                b.sprite(
+                    [left + 182. - i as f32 * 8. - 9., h - 32., 9., 9.],
+                    [
+                        if armor > threshold {
+                            34.
+                        } else if armor == threshold {
+                            25.
+                        } else {
+                            16.
+                        },
+                        9.,
+                        9.,
+                        9.,
+                    ],
+                    5.,
+                );
+            }
+        }
+        for (slot, stack) in inventory.hotbar().iter().enumerate() {
+            let Some(stack) = stack else {
+                continue;
+            };
+            let x = left + 3. + slot as f32 * 20.;
+            let y = h - 19.;
+            let start = b.mesh.vertices.len();
+            b.item(*stack, x, y);
+            let remaining = inventory.pickup_remaining(slot, web_time::Instant::now());
+            if remaining > 0. {
+                let [sx, sy] = crate::visual_effects::hotbar_scale(remaining);
+                let pivot = [(x + 8.) * b.scale, (y + 12.) * b.scale];
+                for vertex in &mut b.mesh.vertices[start..] {
+                    vertex.position[0] = pivot[0] + (vertex.position[0] - pivot[0]) * sx;
+                    vertex.position[1] = pivot[1] + (vertex.position[1] - pivot[1]) * sy;
+                }
+            }
+            b.slot_overlay(*stack, x, y, inventory.max_damage(stack.id));
+        }
+        // GuiIngame: the screen darkens over five seconds asleep and lightens in half a
+        // second after waking.
+        if self.sleep_timer > 0 {
+            let timer = self.sleep_timer as f32;
+            let mut fade = timer / 100.;
+            if fade > 1. {
+                fade = 1. - (timer - 100.) / 10.;
+            }
+            let alpha = (220. * fade) as i32 as f32 / 255.;
+            b.alpha([0., 0., w, h], [16. / 255., 16. / 255., 32. / 255.], alpha);
+        }
+        let mut cross = Builder {
+            mesh: Mesh::default(),
+            scale: scale as f32,
+            glyph_widths,
+        };
+        cross.sprite(
+            [(w / 2.).floor() - 7., (h / 2.).floor() - 7., 16., 16.],
+            [0., 0., 16., 16.],
+            5.,
+        );
+        if let Some(speed) = self.flight_speed {
+            b.text(
+                &format!("Flight enabled @ {speed}x speed"),
+                2.,
+                h - 12.,
+                [1., 1., 0.],
+            );
+        }
+        if self.show_debug {
+            self.debug.build(&mut b, size, (w, h));
+        }
+        // GuiIngame.renderGameOverlay: the record's name over the hotbar, fading out over its
+        // last second and turning through the colours.
+        let alpha = (self.record.1 * 256. / 20.).floor().min(255.);
+        if alpha > 0. {
+            let width = b.width(&self.record.0);
+            let start = b.mesh.vertices.len();
+            b.text(
+                &self.record.0,
+                (w / 2.).floor() - (width / 2.).floor(),
+                h - 52.,
+                hsb(self.record.1 / 50., 0.7, 0.6),
+            );
+            for vertex in &mut b.mesh.vertices[start..] {
+                vertex.mode = 13.;
+                vertex.shade = alpha / 255.;
+            }
+        }
+        let hud = std::mem::take(&mut b.mesh);
+        if let Some(window) = &inventory.window {
+            let rows = window_rows(window) as f32;
+            let left = ((w - 176.) / 2.).floor();
+            let top = ((h - window_height(window)) / 2.).floor();
+            // GuiScreen.drawDefaultBackground over the world.
+            crate::menus::world_background(&mut b, w, h);
+            let layer = match window.kind {
+                1 => 8,
+                2 => 9,
+                3 => 10,
+                4 => 6,
+                _ => 7,
+            };
+            if matches!(window.kind, 1..=4) {
+                b.sprite(
+                    [left, top, 176., 166.],
+                    [0., 0., 176., 166.],
+                    20. + layer as f32,
+                );
+            } else {
+                let upper = rows * 18. + 17.;
+                b.sprite([left, top, 176., upper], [0., 0., 176., upper], 27.);
+                b.sprite([left, top + upper, 176., 96.], [0., 126., 176., 96.], 27.);
+            }
+            b.text_plain(
+                // GuiFurnace and GuiDispenser draw their own names.
+                &match window.kind {
+                    2 => "Furnace".into(),
+                    3 => "Dispenser".into(),
+                    _ => window.title.chars().take(27).collect::<String>(),
+                },
+                left + match window.kind {
+                    1 => 28.,
+                    2 | 3 => 60.,
+                    4 => 86.,
+                    _ => 8.,
+                },
+                top + if window.kind == 4 { 16. } else { 6. },
+                [64. / 255.; 3],
+            );
+            if window.kind == 2 {
+                for (dest, source) in furnace_progress(window.progress) {
+                    b.sprite(
+                        [left + dest[0], top + dest[1], dest[2], dest[3]],
+                        source,
+                        29.,
+                    );
+                }
+            }
+            if window.kind != 4 {
+                b.text_plain(
+                    "Inventory",
+                    left + 8.,
+                    top + if matches!(window.kind, 1..=3) {
+                        72.
+                    } else {
+                        rows * 18. + 20.
+                    },
+                    [64. / 255.; 3],
+                );
+            }
+            if window.kind == 4 {
+                let pose = crate::entity_mesh::PortraitPose::from_cursor(
+                    left + 51. - (self.cursor[0] / scale as f32).floor(),
+                    top + 25. - (self.cursor[1] / scale as f32).floor(),
+                );
+                let mut doll = crate::entity_mesh::portrait_with_fire(
+                    inventory,
+                    self.look,
+                    pose,
+                    self.on_fire,
+                    player,
+                );
+                doll.indices = far_to_near(&doll);
+                for v in &mut doll.vertices {
+                    let p = glam::Vec3::from_array(v.position);
+                    v.position = [
+                        (left + 51. + p.x * 30.) * scale as f32,
+                        (top + 75. - p.y * 30.) * scale as f32,
+                        p.z,
+                    ];
+                }
+                b.mesh.append(doll);
+            }
+            for (slot, stack) in window.slots.iter().enumerate() {
+                let [x, y] = slot_position(window, slot, (w, h));
+
+                if let Some(stack) = stack {
+                    b.item(*stack, x, y);
+                    b.slot_overlay(*stack, x, y, inventory.max_damage(stack.id));
+                }
+            }
+            let hovered = window_slot(window, self.cursor, size);
+            if hovered >= 0 {
+                let [x, y] = slot_position(window, hovered as usize, (w, h));
+                b.alpha([x, y, 16., 16.], [1.; 3], 128. / 255.);
+                if inventory.cursor.is_none()
+                    && let Some(stack) = window.slots[hovered as usize]
+                    && let Some(name) = crate::item_names::name(stack)
+                {
+                    let x = (self.cursor[0] / scale as f32).floor() + 12.;
+                    let y = (self.cursor[1] / scale as f32).floor() - 12.;
+                    let width = b.width(name);
+                    b.alpha([x - 3., y - 3., width + 6., 14.], [0.; 3], 192. / 255.);
+                    b.text(name, x, y, [1.; 3]);
+                }
+            }
+            cross.mesh = Mesh::default();
+        }
+        (hud, cross.mesh, b.mesh)
+    }
+}
+
+static GUI_SCALE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub fn set_gui_scale(scale: u8) {
+    GUI_SCALE.store(scale, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn gui_size(size: (u32, u32)) -> (f32, (f32, f32)) {
+    let requested = GUI_SCALE.load(std::sync::atomic::Ordering::Relaxed);
+    let mut scale = 1;
+    while (requested == 0 || scale < u32::from(requested))
+        && size.0 / (scale + 1) >= 320
+        && size.1 / (scale + 1) >= 240
+    {
+        scale += 1;
+    }
+    (
+        scale as f32,
+        (
+            (size.0 as f32 / scale as f32).ceil(),
+            (size.1 as f32 / scale as f32).ceil(),
+        ),
+    )
+}
+/// java.awt.Color.HSBtoRGB.
+fn hsb(hue: f32, saturation: f32, brightness: f32) -> [f32; 3] {
+    let h = (hue - hue.floor()) * 6.;
+    let f = h - h.floor();
+    let p = brightness * (1. - saturation);
+    let q = brightness * (1. - saturation * f);
+    let t = brightness * (1. - saturation * (1. - f));
+    let rgb = match h as i32 {
+        0 => [brightness, t, p],
+        1 => [q, brightness, p],
+        2 => [p, brightness, t],
+        3 => [p, q, brightness],
+        4 => [t, p, brightness],
+        _ => [brightness, p, q],
+    };
+    rgb.map(|c| (c * 255. + 0.5).floor() / 255.)
+}
+/// GuiContainer.ySize: 166, or GuiChest's 114 and its rows.
+fn window_height(window: &crate::inventory::Window) -> f32 {
+    if matches!(window.kind, 1..=4) {
+        166.
+    } else {
+        window_rows(window) as f32 * 18. + 114.
+    }
+}
+fn window_rows(window: &crate::inventory::Window) -> usize {
+    if matches!(window.kind, 1..=4) {
+        3
+    } else {
+        window.top_slots.div_ceil(9)
+    }
+}
+
+fn furnace_progress(progress: [i16; 3]) -> Vec<([f32; 4], [f32; 4])> {
+    let [cook, burn, fuel] = progress.map(|v| i32::from(v).max(0));
+    let mut result = Vec::with_capacity(2);
+    if burn > 0 {
+        let height = (burn * 12 / if fuel == 0 { 200 } else { fuel }).clamp(0, 12) as f32;
+        result.push((
+            [56., 48. - height, 14., height + 2.],
+            [176., 12. - height, 14., height + 2.],
+        ));
+    }
+    let width = (cook * 24 / 200).clamp(0, 24) as f32 + 1.;
+    result.push(([79., 34., width, 16.], [176., 14., width, 16.]));
+    result
+}
+fn slot_position(window: &crate::inventory::Window, slot: usize, size: (f32, f32)) -> [f32; 2] {
+    let rows = window_rows(window);
+    let left = ((size.0 - 176.) / 2.).floor();
+    let top = ((size.1 - window_height(window)) / 2.).floor();
+    if slot < window.top_slots {
+        let (x, y) = match window.kind {
+            4 => match slot {
+                0 => (144., 36.),
+                1..=4 => (
+                    88. + ((slot - 1) % 2) as f32 * 18.,
+                    26. + ((slot - 1) / 2) as f32 * 18.,
+                ),
+                _ => (8., 8. + (slot - 5) as f32 * 18.),
+            },
+            1 => {
+                if slot == 0 {
+                    (124., 35.)
+                } else {
+                    (
+                        30. + ((slot - 1) % 3) as f32 * 18.,
+                        17. + ((slot - 1) / 3) as f32 * 18.,
+                    )
+                }
+            }
+            2 => match slot {
+                0 => (56., 17.),
+                1 => (56., 53.),
+                _ => (116., 35.),
+            },
+            3 => (62. + (slot % 3) as f32 * 18., 17. + (slot / 3) as f32 * 18.),
+            _ => (8. + (slot % 9) as f32 * 18., 18. + (slot / 9) as f32 * 18.),
+        };
+        return [left + x, top + y];
+    }
+    let n = slot - window.top_slots;
+    let storage_y = if matches!(window.kind, 1..=4) {
+        84.
+    } else {
+        rows as f32 * 18. + 31.
+    };
+    [
+        left + 8. + (n % 9) as f32 * 18.,
+        top + storage_y + if n < 27 { (n / 9) as f32 * 18. } else { 58. },
+    ]
+}
+
+/// The middle of each slot, for a controller's d-pad.
+pub fn slot_centers(window: &crate::inventory::Window, size: (f32, f32)) -> Vec<[f32; 2]> {
+    (0..window.slots.len())
+        .map(|slot| slot_position(window, slot, size).map(|v| v + 8.))
+        .collect()
+}
+pub fn window_slot(window: &crate::inventory::Window, cursor: [f32; 2], size: (u32, u32)) -> i16 {
+    let (scale, logical) = gui_size(size);
+    let p = [cursor[0] / scale, cursor[1] / scale];
+    for i in 0..window.slots.len() {
+        let [x, y] = slot_position(window, i, logical);
+        if p[0] >= x - 1. && p[0] < x + 17. && p[1] >= y - 1. && p[1] < y + 17. {
+            return i as i16;
+        }
+    }
+    let height = window_height(window);
+    let left = (logical.0 - 176.) / 2.;
+    let top = (logical.1 - height) / 2.;
+    if p[0] >= left && p[0] < left + 176. && p[1] >= top && p[1] < top + height {
+        -1
+    } else {
+        -999
+    }
+}
+pub fn cursor_mesh(
+    inventory: &Inventory,
+    cursor: [f32; 2],
+    size: (u32, u32),
+    glyph_widths: &[u8; 256],
+) -> Mesh {
+    let (scale, _) = gui_size(size);
+    let mut b = Builder {
+        mesh: Mesh::default(),
+        scale,
+        glyph_widths,
+    };
+    if let Some(stack) = inventory.cursor {
+        b.item(stack, cursor[0] / scale - 8., cursor[1] / scale - 8.);
+        let maximum = inventory.max_damage(stack.id);
+        b.slot_overlay(
+            stack,
+            cursor[0] / scale - 8.,
+            cursor[1] / scale - 8.,
+            maximum,
+        );
+    }
+    b.mesh
+}
+
+/// Truncate a row by its actual font width.
+pub(crate) fn fit(text: &str, b: &Builder<'_>, width: f32) -> String {
+    if b.width(text) <= width {
+        return text.into();
+    }
+    let mut result = String::new();
+    let mut used = 0.;
+    let available = width - b.width("...");
+    for c in text.chars() {
+        let next = b.width(&c.to_string());
+        if used + next > available {
+            break;
+        }
+        used += next;
+        result.push(c);
+    }
+    result.push_str("...");
+    result
+}
+
+pub(crate) struct Builder<'a> {
+    pub mesh: Mesh,
+    pub scale: f32,
+    pub glyph_widths: &'a [u8; 256],
+}
+impl Builder<'_> {
+    pub fn quad(
+        &mut self,
+        rect: [f32; 4],
+        uv: [[f32; 2]; 4],
+        mode: f32,
+        tile: u32,
+        tint: [f32; 3],
+    ) {
+        let [x, y, w, h] = rect;
+        let base = self.mesh.vertices.len() as u32;
+        for (position, uv) in [
+            [x, y + h, 0.],
+            [x + w, y + h, 0.],
+            [x + w, y, 0.],
+            [x, y, 0.],
+        ]
+        .into_iter()
+        .zip(uv)
+        {
+            self.mesh.vertices.push(Vertex {
+                #[cfg(debug_assertions)]
+                prism: Default::default(),
+                position_low: [0.; 3],
+                position: position.map(|p| p * self.scale),
+                uv,
+                tint,
+                shade: 1.,
+                mode,
+                tile,
+            });
+        }
+        self.mesh
+            .indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    pub fn sprite(&mut self, rect: [f32; 4], source: [f32; 4], mode: f32) {
+        let [u, v, w, h] = source;
+        self.quad(
+            rect,
+            [
+                [u / 256., (v + h) / 256.],
+                [(u + w) / 256., (v + h) / 256.],
+                [(u + w) / 256., v / 256.],
+                [u / 256., v / 256.],
+            ],
+            mode,
+            0,
+            [1.; 3],
+        );
+    }
+    pub fn solid(&mut self, rect: [f32; 4], color: [f32; 3]) {
+        self.quad(rect, [[0.; 2]; 4], 8., 0, color);
+    }
+    pub fn alpha(&mut self, rect: [f32; 4], color: [f32; 3], alpha: f32) {
+        let start = self.mesh.vertices.len();
+        self.quad(rect, [[0.; 2]; 4], 12., 0, color);
+        for v in &mut self.mesh.vertices[start..] {
+            v.shade = alpha;
+        }
+    }
+    pub fn width(&self, text: &str) -> f32 {
+        let mut chars = text.chars();
+        let mut width = 0.;
+        while let Some(c) = chars.next() {
+            if c == '§' {
+                chars.next();
+            } else if let Some(glyph) = font_glyph(c) {
+                width += f32::from(self.glyph_widths[glyph as usize]);
+            }
+        }
+        width
+    }
+    pub fn center(&mut self, text: &str, x: f32, y: f32, color: [f32; 3]) {
+        // Gui.drawCenteredString: whole numbers, so an odd width leans right.
+        self.text(text, x.floor() - (self.width(text) / 2.).floor(), y, color);
+    }
+    pub fn text(&mut self, text: &str, x: f32, y: f32, color: [f32; 3]) {
+        self.text_impl(text, x, y, color, true);
+    }
+    pub fn text_plain(&mut self, text: &str, x: f32, y: f32, color: [f32; 3]) {
+        self.text_impl(text, x, y, color, false);
+    }
+    fn text_impl(&mut self, text: &str, x: f32, y: f32, color: [f32; 3], shadow: bool) {
+        // Java FontRenderer takes integer GUI coordinates, including centered text.
+        let (x, y) = (x.floor(), y.floor());
+        for &offset in if shadow { &[1., 0.][..] } else { &[0.][..] } {
+            let mut x = x + offset;
+            let dark = offset == 1.;
+            let mut tint = if dark {
+                color.map(|v| f32::from((v * 255.).round() as u8 / 4) / 255.)
+            } else {
+                color
+            };
+            let mut chars = text.chars();
+            while let Some(c) = chars.next() {
+                if c == '§' {
+                    if let Some(code) = chars.next() {
+                        tint = formatting_color(code.to_digit(16).unwrap_or(15) as u8, dark);
+                    }
+                    continue;
+                }
+                let Some(c) = font_glyph(c) else {
+                    continue;
+                };
+                let (u, v) = (f32::from(c % 16) * 16., f32::from(c / 16) * 16.);
+                let base = self.mesh.vertices.len();
+                self.sprite([x, y + offset, 8., 8.], [u, v, 16., 16.], 7.);
+                for vertex in &mut self.mesh.vertices[base..] {
+                    vertex.tint = tint;
+                }
+                x += f32::from(self.glyph_widths[c as usize]);
+            }
+        }
+    }
+    pub fn item_overlay(&mut self, stack: ItemStack, x: f32, y: f32) {
+        self.slot_overlay(stack, x, y, crate::registry::max_damage(stack.id));
+    }
+    /// The player's own stacks, whose durability is the server's version's.
+    fn slot_overlay(&mut self, stack: ItemStack, x: f32, y: f32, maximum: u16) {
+        if stack.count > 1 {
+            let text = stack.count.to_string();
+            self.text(&text, x + 17. - self.width(&text), y + 9., [1.; 3]);
+        }
+        if maximum > 0 && stack.damage > 0 {
+            let remaining = 1. - (f32::from(stack.damage) / f32::from(maximum)).min(1.);
+            self.solid([x + 2., y + 13., 13., 2.], [0.; 3]);
+            // RenderItem.renderItemOverlayIntoGUI: a dim track under the bar.
+            let level = (255. * remaining).round();
+            self.solid(
+                [x + 2., y + 13., 12., 1.],
+                [((255. - level) / 4.).floor() / 255., 63. / 255., 0.],
+            );
+            self.solid(
+                [x + 2., y + 13., (remaining * 13.).round(), 1.],
+                [1. - remaining, remaining, 0.],
+            );
+        }
+    }
+    pub fn item(&mut self, stack: ItemStack, x: f32, y: f32) {
+        if let Some(tile) = item_tile(stack) {
+            self.sprite(
+                [x, y, 16., 16.],
+                [(tile % 16 * 16) as f32, (tile / 16 * 16) as f32, 16., 16.],
+                6.,
+            );
+        } else if (1..256).contains(&stack.id) {
+            let id = stack.id as u8;
+            if let Some((tile, tint)) = mesh::plant(id, stack.damage as u8) {
+                self.quad(
+                    [x, y, 16., 16.],
+                    [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+                    0.,
+                    tile,
+                    tint,
+                );
+                return;
+            }
+            if !crate::special_blocks::item_in_3d(id) {
+                let (tile, tint, _) = mesh::material(id, stack.damage as u8, &mesh::FACES[5]);
+                self.quad(
+                    [x, y, 16., 16.],
+                    [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+                    0.,
+                    u32::from(tile),
+                    tint,
+                );
+                return;
+            }
+            // RenderItem.drawItemIntoGui: T(x-2,y+3) S(10) T(1,.5,1),
+            // reverse Z, rotate X 210°, Y 45° then -90°, center the block.
+            let transform = glam::Mat4::from_translation(glam::Vec3::new(x + 8., y + 8., 7.))
+                * glam::Mat4::from_scale(glam::Vec3::new(10., 10., -10.))
+                * glam::Mat4::from_rotation_x(210_f32.to_radians())
+                * glam::Mat4::from_rotation_y((-45_f32).to_radians())
+                * glam::Mat4::from_translation(glam::Vec3::splat(-0.5));
+            // RenderBlocks uses dedicated inventory bounds, independent of world
+            // metadata and neighbour connections (notably stairs and fences).
+            let cuboids: &[[f32; 6]] =
+                crate::special_blocks::inventory_bounds(id).unwrap_or(match id {
+                    44 => &[[0., 0., 0., 1., 0.5, 1.]],
+                    70 | 72 => &[[0., 0.375, 0., 1., 0.625, 1.]],
+                    77 => &[[0.3125, 0.375, 0.375, 0.6875, 0.625, 0.625]],
+                    78 => &[[0., 0., 0., 1., 0.125, 1.]],
+                    92 => &[[0.0625, 0., 0.0625, 0.9375, 0.5, 0.9375]],
+                    96 => &[[0., 0.40625, 0., 1., 0.59375, 1.]],
+                    53 | 67 => &[[0., 0., 0., 1., 1., 0.5], [0., 0., 0.5, 1., 0.5, 1.]],
+                    85 => &[
+                        [0.375, 0., 0., 0.625, 1., 0.25],
+                        [0.375, 0., 0.75, 0.625, 1., 1.],
+                        [0.4375, 0.8125, -0.125, 0.5625, 0.9375, 1.125],
+                        [0.4375, 0.3125, -0.125, 0.5625, 0.4375, 1.125],
+                    ],
+                    _ => &[[0., 0., 0., 1., 1., 1.]],
+                });
+            let mut icon = Mesh::default();
+            for bounds in cuboids {
+                let min = glam::Vec3::from_slice(&bounds[..3]);
+                let max = glam::Vec3::from_slice(&bounds[3..]);
+                for face in [&mesh::FACES[0], &mesh::FACES[2], &mesh::FACES[4]] {
+                    let damage = if matches!(id, 29 | 33) {
+                        1
+                    } else {
+                        stack.damage as u8
+                    };
+                    let (mut tile, tint, mode) = mesh::material(id, damage, face);
+                    if matches!(id, 29 | 33) && face.normal == glam::IVec3::Y {
+                        // Reset full piston bounds before choosing the cap. The
+                        // registry's world capture may retain extended bounds.
+                        tile = if id == 29 { 106 } else { 107 };
+                    }
+                    let normal = tessellator_normal(face.normal.as_vec3());
+                    let light = gui_light(transform.transform_vector3(normal));
+                    let mut face_min = min;
+                    if matches!(id, 53 | 67) && max.y == 1. && face.normal == glam::IVec3::Z {
+                        // The lower half is inside the other stair cuboid. The
+                        // depthless GUI painter must not draw this internal face.
+                        face_min.y = 0.5;
+                    }
+                    let corners = face
+                        .corners
+                        .map(|c| face_min + glam::Vec3::from_array(c) * (max - face_min));
+                    let mut uvs = corners.map(|c| mesh::face_uv(face.normal, c));
+                    // RenderBlocks resets UV extent for bounds outside a cube.
+                    for axis in 0..2 {
+                        let lo = uvs.iter().map(|uv| uv[axis]).fold(f32::INFINITY, f32::min);
+                        let hi = uvs
+                            .iter()
+                            .map(|uv| uv[axis])
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        if lo < 0. || hi > 1. {
+                            for uv in &mut uvs {
+                                uv[axis] = (uv[axis] - lo) / (hi - lo);
+                            }
+                        }
+                    }
+                    let base = icon.vertices.len() as u32;
+                    for (mut corner, uv) in corners.into_iter().zip(uvs) {
+                        // Cactus inventory faces move inward without shrinking
+                        // either their UV rectangle or their other face axis.
+                        if id == 81 {
+                            if face.normal == glam::IVec3::X {
+                                corner.x -= 0.0625;
+                            }
+                            if face.normal == glam::IVec3::Z {
+                                corner.z -= 0.0625;
+                            }
+                        }
+                        let position = transform.transform_point3(corner);
+                        icon.vertices.push(Vertex {
+                            #[cfg(debug_assertions)]
+                            prism: Default::default(),
+                            position_low: [0.; 3],
+                            position: [
+                                position.x * self.scale,
+                                position.y * self.scale,
+                                position.z,
+                            ],
+                            uv,
+                            tint,
+                            shade: light,
+                            mode,
+                            tile: u32::from(tile),
+                        });
+                    }
+                    icon.indices
+                        .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                }
+            }
+            // The GUI pass has no depth attachment. Paint cuboid faces far to near.
+            let mut faces: Vec<_> = icon.indices.as_chunks::<6>().0.to_vec();
+            faces.sort_by(|a, b| {
+                let depth = |f: &[u32; 6]| {
+                    f.iter()
+                        .map(|&i| icon.vertices[i as usize].position[2])
+                        .sum::<f32>()
+                };
+                depth(b).total_cmp(&depth(a))
+            });
+            icon.indices = faces.into_iter().flatten().collect();
+            self.mesh.append(icon);
+        } else {
+            self.text("?", x + 5., y + 4., [1.; 3]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

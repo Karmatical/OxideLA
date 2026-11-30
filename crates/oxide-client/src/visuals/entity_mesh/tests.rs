@@ -1,0 +1,781 @@
+#[test]
+fn local_player_keeps_classic_look() {
+    use crate::{
+        entities::Entities,
+        player_appearance::{Appearances, Look},
+        protocol::Pose,
+    };
+    let start = std::time::Instant::now();
+    let mut entities = Entities::default();
+    for tick in 0..10 {
+        entities.update_local(
+            "Local",
+            Pose {
+                feet: glam::DVec3::new(tick as f64 * 0.1, 0., 0.),
+                yaw: 0.,
+                pitch: 0.,
+            },
+            false,
+            start + std::time::Duration::from_millis(tick * 50),
+        );
+    }
+    let now = start + std::time::Duration::from_millis(500);
+    let make = |classic| {
+        let appearances = Appearances::fixture(&[(
+            "Local",
+            Look {
+                layer: 0,
+                cape: false,
+                modern: false,
+                slim: false,
+                classic,
+            },
+        )]);
+        super::build_world_appearance(
+            &entities,
+            now,
+            0.,
+            None,
+            glam::DVec3::ZERO,
+            -glam::Vec3::Z,
+            Some(&appearances),
+        )
+    };
+    let standard = make(false);
+    let classic = make(true);
+    assert!(!classic.vertices.is_empty());
+    assert!(
+        standard
+            .vertices
+            .iter()
+            .zip(&classic.vertices)
+            .any(|(a, b)| a.position != b.position),
+        "the local player's classic perk must change its moving pose"
+    );
+}
+#[test]
+fn hydra_walk_matches_java() {
+    let mut rows = 0;
+    for line in include_str!("../../../../../data/hydra-walking.csv")
+        .lines()
+        .skip(1)
+    {
+        let c: Vec<_> = line.split(',').collect();
+        let f = |i: usize| c[i].parse::<f32>().unwrap();
+        let mut pose = classic_pose(
+            ModelAngles {
+                body_yaw: 0.,
+                head_turn: f(4) / 57.29578,
+                pitch: f(5) / 57.29578,
+            },
+            f(0),
+            f(1),
+            f(2),
+        );
+        classic_idle(&mut pose, f(1), f(3));
+        let (pivot, angles) = match c[6] {
+            "head" => ([0., pose.head_y, 0.], [pose.head[0], pose.head[1], 0.]),
+            "body" => ([0., pose.body_y, 0.], pose.body),
+            "right_arm" => (pose.arm_pivots[0], pose.arms[0]),
+            "left_arm" => (pose.arm_pivots[1], pose.arms[1]),
+            "right_leg" => (pose.leg_pivots[0], pose.legs[0]),
+            "left_leg" => (pose.leg_pivots[1], pose.legs[1]),
+            _ => panic!("bad part"),
+        };
+        for (i, actual) in pivot.into_iter().chain(angles).enumerate() {
+            assert!(
+                (actual - f(i + 7)).abs() < 2e-6,
+                "{line} component {i}: {actual}"
+            );
+        }
+        rows += 1;
+    }
+    assert_eq!(rows, 288);
+}
+
+#[test]
+fn powered_creeper_glows_separately() {
+    use super::*;
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    let at = (glam::DVec3::ZERO, glam::DVec3::ZERO);
+    entities.mirror(1, Kind::Mob(50), at, 0., now);
+    let plain = build(&entities, now, 0.);
+    assert!(plain.vertices.iter().all(|v| v.mode != 45.));
+    entities.tracked.get_mut(&1).unwrap().metadata.insert(17, 1);
+    let mut mesh = build(&entities, now, 0.);
+    let glow = mesh.take_mode(45.);
+    // Six boxes, six faces each, two triangles a face; the creeper itself stays.
+    assert_eq!(glow.indices.len(), 6 * 6 * 6);
+    assert_eq!(mesh.indices.len(), plain.indices.len());
+    assert!(
+        glow.vertices
+            .iter()
+            .all(|v| v.tint == [0.5; 3] && v.tile == Skin::Power as u32)
+    );
+    // ModelCreeper(2.0): the glow's head reaches 2 pixels past the creeper's.
+    let top = |m: &Mesh| {
+        m.vertices
+            .iter()
+            .map(|v| v.position[1])
+            .fold(f32::MIN, f32::max)
+    };
+    assert!((top(&glow) - top(&plain) - 2. / 16.).abs() < 1e-4);
+}
+#[test]
+fn ghast_tentacles_use_entity_age() -> anyhow::Result<()> {
+    use super::*;
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    entities.apply(
+        crate::entities::Update::Spawn {
+            id: 1,
+            kind: Kind::Mob(56),
+            position: glam::DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )?;
+    let a = build_world(&entities, now, 0., None, glam::DVec3::ZERO);
+    let b = build_world(
+        &entities,
+        now + std::time::Duration::from_millis(100),
+        0.,
+        None,
+        glam::DVec3::ZERO,
+    );
+    assert_eq!(a.indices.len(), 10 * 36);
+    assert!(
+        a.vertices
+            .iter()
+            .zip(&b.vertices)
+            .any(|(a, b)| a.position != b.position)
+    );
+    let same = build_world(&entities, now, 1000., None, glam::DVec3::ZERO);
+    assert!(
+        a.vertices
+            .iter()
+            .zip(&same.vertices)
+            .all(|(a, b)| a.position == b.position)
+    );
+    Ok(())
+}
+#[test]
+fn equipment_and_armour_meshes() -> anyhow::Result<()> {
+    use super::*;
+    use crate::{entities::Update, inventory::ItemStack};
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    entities.apply(
+        Update::Spawn {
+            id: 1,
+            kind: Kind::Mob(51),
+            position: glam::DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )?;
+    assert_eq!(entities.tracked[&1].equipment[0].unwrap().id, 261);
+    let bow = build(&entities, now, 0.);
+    assert!(bow.vertices.iter().any(|v| v.mode == 17.));
+    for (slot, id) in [(1, 313), (2, 312), (3, 311), (4, 310)] {
+        entities.apply(
+            Update::Equipment {
+                id: 1,
+                slot,
+                stack: Some(ItemStack {
+                    id,
+                    count: 1,
+                    damage: 17,
+                }),
+            },
+            now,
+        )?;
+    }
+    let armoured = build(&entities, now, 0.);
+    assert!(armoured.vertices.len() > bow.vertices.len());
+    for slot in 0..5 {
+        entities.apply(
+            Update::Equipment {
+                id: 1,
+                slot,
+                stack: None,
+            },
+            now,
+        )?;
+    }
+    let bare = build(&entities, now, 0.);
+    assert!(!bare.vertices.iter().any(|v| v.mode == 17.));
+    assert!(bare.vertices.len() < bow.vertices.len());
+    for id in [1, 44, 50, 267, 261, 322, 359] {
+        entities.apply(
+            Update::Equipment {
+                id: 1,
+                slot: 0,
+                stack: Some(ItemStack {
+                    id,
+                    count: 1,
+                    damage: 0,
+                }),
+            },
+            now,
+        )?;
+        let mesh = build(&entities, now, 0.);
+        assert!(
+            mesh.vertices.len() > bare.vertices.len(),
+            "missing held item {id}"
+        );
+        assert!(
+            mesh.vertices
+                .iter()
+                .all(|v| v.position.iter().all(|p| p.is_finite()))
+        );
+    }
+    Ok(())
+}
+#[test]
+fn crowded_world_skips_offscreen() {
+    use super::*;
+    use crate::{
+        camera::Camera,
+        entities::{Metadata, Update},
+        terrain::Terrain,
+    };
+    let now = Instant::now();
+    let mut crowd = Entities::default();
+    for id in 0..4096 {
+        crowd
+            .apply(
+                Update::Spawn {
+                    id,
+                    kind: Kind::Mob(90),
+                    position: glam::DVec3::new(
+                        0.,
+                        0.,
+                        if id == 0 { -12. } else { 32. + f64::from(id) },
+                    ),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::new(),
+                },
+                now,
+            )
+            .unwrap();
+    }
+    let mut camera = Camera::new(&Terrain::empty());
+    camera.set_remote(crate::protocol::Pose {
+        feet: glam::DVec3::new(0., -1.62, 0.),
+        yaw: 180.,
+        pitch: 0.,
+    });
+    let started = Instant::now();
+    let (culled, visible) = build_visible_world(&crowd, now, 0., None, &camera, (640, 480), None);
+    let culled_ms = started.elapsed().as_secs_f64() * 1000.;
+    assert_eq!(visible, 1);
+    let started = Instant::now();
+    let full = build_world(&crowd, now, 0., None, glam::DVec3::ZERO);
+    let full_ms = started.elapsed().as_secs_f64() * 1000.;
+    assert_eq!(full.vertices.len(), culled.vertices.len() * 4096);
+    assert_eq!(
+        bytemuck::cast_slice::<_, u8>(&full.vertices[..culled.vertices.len()]),
+        bytemuck::cast_slice::<_, u8>(&culled.vertices)
+    );
+    println!(
+        "4096 pigs (1 visible): full {full_ms:.3}ms, culled {culled_ms:.3}ms; vertices {} -> {}",
+        full.vertices.len(),
+        culled.vertices.len()
+    );
+    assert!(
+        crowd
+            .apply(
+                Update::Spawn {
+                    id: 5000,
+                    kind: Kind::Mob(90),
+                    position: glam::DVec3::ZERO,
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::new()
+                },
+                now
+            )
+            .is_err()
+    );
+    crowd.tracked.clear();
+    assert!(
+        build_visible_world(&crowd, now, 0., None, &camera, (640, 480), None)
+            .0
+            .indices
+            .is_empty()
+    );
+}
+
+#[test]
+fn entities_cull_beyond_range() {
+    use super::*;
+    let now = Instant::now();
+    let item = || Kind::Item {
+        id: 1,
+        damage: 0,
+        count: 1,
+    };
+    let cases = [
+        (Kind::Mob(90), 57., true), // pig: 0.9 * 64 = 57.6 blocks
+        (Kind::Mob(90), 58., false),
+        (item(), 15., true), // item: 0.25 * 64 = 16 blocks
+        (item(), 17., false),
+        (Kind::Player("Far".into()), 600., true), // other players reach 10x further
+        (Kind::Object { kind: 90 }, 60., true),   // fishing hooks reach 4x further
+        (Kind::Mob(255), 10_000., true),          // unknown size: never range-culled
+    ];
+    let mut entities = Entities::default();
+    for (id, (kind, z, _)) in cases.iter().enumerate() {
+        entities
+            .apply(
+                crate::entities::Update::Spawn {
+                    id: id as i32,
+                    kind: kind.clone(),
+                    position: glam::DVec3::new(0., 0., *z),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Default::default(),
+                },
+                now,
+            )
+            .unwrap();
+    }
+    for (id, (kind, z, expected)) in cases.iter().enumerate() {
+        let entity = &entities.tracked[&(id as i32)];
+        let position = entity.transform(now).0;
+        assert_eq!(
+            in_render_range(entity, position, glam::DVec3::ZERO),
+            *expected,
+            "{kind:?} at {z}"
+        );
+    }
+}
+
+#[test]
+fn bounds_enclose_models() {
+    use super::*;
+    let (_, mut entities) = preview();
+    let now = Instant::now();
+    for (id, kind) in [
+        (100, Kind::Mob(53)),
+        (101, Kind::Mob(56)),
+        (102, Kind::Mob(55)),
+    ] {
+        entities
+            .apply(
+                crate::entities::Update::Spawn {
+                    id,
+                    kind,
+                    position: glam::DVec3::ZERO,
+                    yaw: 0.7,
+                    pitch: 1.,
+                    metadata: [(16, 255)].into(),
+                },
+                now,
+            )
+            .unwrap();
+    }
+    for entity in entities.tracked.values() {
+        let bounds = visibility_bounds(entity, now, glam::DVec3::ZERO);
+        let mesh = build_filtered(
+            std::iter::once(entity),
+            now,
+            0.3,
+            None,
+            glam::DVec3::ZERO,
+            Vec3::NEG_Z,
+            None,
+        );
+        assert!(
+            mesh.vertices.iter().all(|v| {
+                let p = Vec3::from_array(v.position);
+                p.cmpge(bounds.min).all() && p.cmple(bounds.max).all()
+            }),
+            "Bounds do not contain {:?}",
+            entity.kind
+        );
+    }
+}
+use super::*;
+#[test]
+fn inventory_pose_follows_cursor() {
+    let inventory = crate::inventory::Inventory::default();
+    let normal = |mesh: &Mesh| {
+        let [a, b, c] = std::array::from_fn(|i| Vec3::from_array(mesh.vertices[16 + i].position));
+        (b - a).cross(c - a).normalize()
+    };
+    let zero = portrait(&inventory, None, PortraitPose::default());
+    assert!(normal(&zero).abs_diff_eq(Vec3::Z, 1e-6));
+    for (dx, dy) in [(40., 0.), (-40., 0.), (0., 40.), (0., -40.)] {
+        let pose = PortraitPose::from_cursor(dx, dy);
+        // atan(1) * 20 degrees, from GuiInventory's original transforms.
+        if dx != 0. {
+            assert!((pose.body_yaw.abs() - 0.27415568).abs() < 1e-6);
+            assert_eq!(pose.body_yaw, pose.head_turn);
+        }
+        let facing = normal(&portrait(&inventory, None, pose));
+        if dx != 0. {
+            assert!(facing.x * dx < 0., "{facing:?}");
+        }
+        if dy != 0. {
+            assert!(facing.y * dy > 0., "{facing:?}");
+        }
+    }
+}
+
+#[test]
+fn inventory_player_lighting() {
+    let doll = portrait(
+        &crate::inventory::Inventory::default(),
+        None,
+        PortraitPose::default(),
+    );
+    let point = |i: u32| Vec3::from_array(doll.vertices[i as usize].position);
+    let front = doll.indices.as_chunks::<6>().0.iter().find(|q| {
+        (point(q[1]) - point(q[0]))
+            .cross(point(q[2]) - point(q[0]))
+            .normalize()
+            .z
+            > 0.999
+    });
+    // One light from up, left and in front, the other up, right and behind.
+    let shade = doll.vertices[front.expect("a face toward the viewer")[0] as usize].shade;
+    assert!((shade - 0.5717).abs() < 1e-3, "{shade}");
+}
+#[test]
+fn inventory_player_holds_items() {
+    let inventory = crate::inventory::Inventory::default();
+    let mut entities = Entities::default();
+    let now = Instant::now();
+    let pose = crate::protocol::Pose {
+        feet: glam::DVec3::ZERO,
+        yaw: 0.,
+        pitch: 0.,
+    };
+    entities.update_local("Steve", pose, false, now);
+    let still = portrait_with_fire(&inventory, None, PortraitPose::default(), false, None);
+    let bare = portrait_with_fire(
+        &inventory,
+        None,
+        PortraitPose::default(),
+        false,
+        entities.tracked.get(&0),
+    );
+    assert_eq!(bare.vertices.len(), still.vertices.len());
+    let sword = crate::inventory::ItemStack {
+        id: 276,
+        count: 1,
+        damage: 0,
+    };
+    entities.set_local_held(Some(sword));
+    let held = portrait_with_fire(
+        &inventory,
+        None,
+        PortraitPose::default(),
+        false,
+        entities.tracked.get(&0),
+    );
+    assert!(
+        held.vertices.len() > bare.vertices.len(),
+        "the sword is drawn"
+    );
+}
+
+#[test]
+fn inventory_uses_modern_limbs() {
+    let inventory = crate::inventory::Inventory::default();
+    let make = |modern, slim| {
+        portrait(
+            &inventory,
+            Some(crate::player_appearance::Look {
+                layer: 6,
+                cape: false,
+                modern,
+                slim,
+                classic: false,
+            }),
+            PortraitPose::default(),
+        )
+    };
+    let classic = make(false, false);
+    let modern = make(true, false);
+    let slim = make(true, true);
+    assert!(modern.vertices.len() > classic.vertices.len());
+    assert!(modern.vertices.iter().all(|v| v.mode == 15. && v.tile == 6));
+    assert!(modern.vertices.iter().any(|v| v.uv[1] > 0.75));
+    assert!(classic.vertices.iter().all(|v| v.uv[1] < 0.51));
+    let width = |mesh: &Mesh| {
+        let bounds = crate::render_scene::Bounds::of(mesh).unwrap();
+        bounds.max.x - bounds.min.x
+    };
+    assert!(width(&slim) < width(&modern));
+}
+
+#[test]
+fn head_follows_yaw_and_pitch() {
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    entities
+        .apply(
+            crate::entities::Update::Spawn {
+                id: 1,
+                kind: Kind::Mob(92),
+                position: glam::DVec3::ZERO,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )
+        .unwrap();
+    let entity = entities.tracked.get_mut(&1).unwrap();
+    entity.body_yaw = 0.6;
+    entity.head_turn = 0.4;
+    entity.pitch = 0.3;
+    let mesh = build(&entities, now + std::time::Duration::from_millis(50), 0.);
+    // The head is first; original ModelRenderer face 4 is the front (-Z).
+    let face = &mesh.vertices[16..20];
+    let [a, b, c] = [face[0].position, face[1].position, face[2].position].map(Vec3::from_array);
+    let normal = (b - a).cross(c - a).normalize();
+    let yaw = 1_f32;
+    let pitch = 0.3_f32;
+    let expected = Vec3::new(
+        -yaw.sin() * pitch.cos(),
+        -pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    );
+    assert!(
+        normal.abs_diff_eq(expected, 1e-6),
+        "Head points the wrong way: {normal:?}"
+    );
+}
+#[test]
+fn cuboid_mapping_matches_java() {
+    let reference: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../data/vanilla-model-boxes.json")).unwrap();
+    for case in reference["cases"].as_array().unwrap() {
+        let mesh = cuboid_reference_mesh(case);
+        for (i, vertex) in mesh.vertices.iter().enumerate() {
+            let want = &case["faces"][i / 4][i % 4];
+            let p = Vec3::new(
+                -want[5].as_f64().unwrap() as f32,
+                24. - want[6].as_f64().unwrap() as f32,
+                want[7].as_f64().unwrap() as f32,
+            );
+            assert!(
+                Vec3::from_array(vertex.position).abs_diff_eq(p, 1e-5),
+                "Rotated vertex mismatch: {i}"
+            );
+            let packed = vertex.tile;
+            let (u, v, w, h) = (
+                ((packed >> 5) & 63) as f32,
+                ((packed >> 11) & 63) as f32,
+                ((packed >> 17) & 63) as f32,
+                ((packed >> 23) & 63) as f32,
+            );
+            let uv = [(u + vertex.uv[0] * w) / 64., (v + vertex.uv[1] * h) / 32.];
+            for k in 0..2 {
+                assert!(
+                    (f64::from(uv[k]) - want[k + 3].as_f64().unwrap()).abs() < 1e-7,
+                    "Rotated UV mismatch: {i}"
+                );
+            }
+        }
+    }
+}
+use crate::entities::{Metadata, Update};
+
+#[test]
+fn self_disguise_draws_pig() {
+    use crate::player_appearance::{Appearances, Look};
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    let appearances = Appearances::fixture(&[(
+        "Local",
+        Look {
+            layer: 4,
+            cape: false,
+            modern: true,
+            slim: true,
+            classic: true,
+        },
+    )]);
+    let mut pose = crate::protocol::Pose {
+        feet: glam::DVec3::new(5., 64., 8.),
+        yaw: 30.,
+        pitch: -15.,
+    };
+    let mut inventory = crate::inventory::Inventory::default();
+    inventory.slots[5] = Some(crate::inventory::ItemStack {
+        id: 310,
+        count: 1,
+        damage: 0,
+    });
+    for (disguise, skin) in [(None, None), (Some(90), Some(Skin::Pig)), (None, None)] {
+        entities.update_local_disguise("Local", pose, false, disguise, now);
+        let mesh = build_world_appearance(
+            &entities,
+            now,
+            0.,
+            None,
+            pose.feet,
+            -Vec3::Z,
+            Some(&appearances),
+        );
+        assert!(!mesh.vertices.is_empty());
+        if let Some(skin) = skin {
+            assert!(
+                mesh.vertices
+                    .iter()
+                    .all(|v| v.mode == 3. && v.tile & 31 == skin as u32)
+            );
+            assert!(
+                local_armor(&entities, &inventory, now, None, pose.feet, None)
+                    .vertices
+                    .is_empty()
+            );
+            // Updating a moving disguise must retain its animation state, not respawn it each frame.
+            entities.tracked.get_mut(&0).unwrap().metadata.insert(16, 1);
+            pose.feet.x += 0.1;
+            entities.update_local_disguise("Local", pose, false, disguise, now);
+            assert_eq!(entities.tracked[&0].metadata.get(&16), Some(&1));
+            assert_eq!(entities.tracked[&0].transform(now).0, pose.feet);
+        } else {
+            assert!(mesh.vertices.iter().all(|v| v.mode == 15.));
+            assert!(
+                !local_armor(&entities, &inventory, now, None, pose.feet, None)
+                    .vertices
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn monster_disguise_restores_model() {
+    use crate::player_appearance::{Appearances, Look};
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    let appearances = Appearances::fixture(&[(
+        "Disguised",
+        Look {
+            layer: 4,
+            cape: false,
+            modern: true,
+            slim: true,
+            classic: true,
+        },
+    )]);
+    let mut spawn = |kind| {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 7,
+                    kind,
+                    position: glam::DVec3::ZERO,
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::new(),
+                },
+                now,
+            )
+            .unwrap();
+        build_world_appearance(
+            &entities,
+            now,
+            0.,
+            None,
+            glam::DVec3::ZERO,
+            -Vec3::Z,
+            Some(&appearances),
+        )
+    };
+    assert!(
+        spawn(Kind::Player("Disguised".into()))
+            .vertices
+            .iter()
+            .all(|v| v.mode == 15.)
+    );
+    for kind in [48, 49] {
+        let mob = spawn(Kind::Mob(kind));
+        assert_eq!(
+            mob.vertices.len(),
+            7 * 24,
+            "generic living entities use the complete biped"
+        );
+        assert!(
+            mob.vertices
+                .iter()
+                .all(|v| v.mode == 3. && v.tile & 31 == Skin::Player as u32),
+            "Steve disguises must use char.png, not a debug box or downloaded player skin"
+        );
+        assert!(crate::targeting::entity_bounds(&Kind::Mob(kind), 0, glam::DVec3::ZERO).is_some());
+    }
+    assert!(
+        spawn(Kind::Player("Disguised".into()))
+            .vertices
+            .iter()
+            .all(|v| v.mode == 15.)
+    );
+}
+#[test]
+fn mob_models_are_finite() {
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    for (id, kind) in [
+        48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 90, 91, 92, 93, 94, 95,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: id as i32,
+                    kind: Kind::Mob(kind),
+                    position: glam::DVec3::ZERO,
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::new(),
+                },
+                now,
+            )
+            .unwrap();
+    }
+    let mesh = build(&entities, now, 0.);
+    assert!(mesh.indices.len() > 1000);
+    assert!(mesh.vertices.iter().all(
+        |v| v.position.iter().all(|p| p.is_finite()) && matches!(v.mode, 3. | 17. | 35. | 48.)
+    ));
+    assert!(
+        mesh.indices
+            .iter()
+            .all(|&index| (index as usize) < mesh.vertices.len())
+    );
+    let skin_vertices: Vec<_> = mesh.vertices.iter().filter(|v| v.mode == 3.).collect();
+    for cuboid in skin_vertices.as_chunks::<24>().0.iter() {
+        let center = cuboid
+            .iter()
+            .map(|v| Vec3::from_array(v.position))
+            .sum::<Vec3>()
+            / 24.;
+        for face in cuboid.as_chunks::<4>().0.iter() {
+            let a = Vec3::from_array(face[0].position);
+            let b = Vec3::from_array(face[1].position);
+            let c = Vec3::from_array(face[2].position);
+            let face_center = face
+                .iter()
+                .map(|v| Vec3::from_array(v.position))
+                .sum::<Vec3>()
+                / 4.;
+            assert!((b - a).cross(c - a).dot(face_center - center) > 0.);
+        }
+    }
+}

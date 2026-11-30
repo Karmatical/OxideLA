@@ -1,0 +1,1011 @@
+//! Native singleplayer, as Beta runs it: the world lives in the game and ticks on the game
+//! thread (Minecraft.runTick), with no server and no packets. While it runs, the session's
+//! terrain and inventory are the world's own. This module keeps the rest of World, its chunk
+//! provider (ChunkProviderLoadOrGenerate) and what PlayerControllerSP does to blocks.
+use crate::{
+    biome::JavaRandom,
+    block,
+    block_update::{self, Blocks, ChunkKey, Ticks},
+    chunk::Chunk,
+    decoration,
+    generation::{Biome, Generator},
+    geometry::BoundingBox,
+    inventory::{Inventory, ItemStack},
+    light_queue,
+    lighting::{java_cos, java_sin},
+    nbt::Tag,
+    placement,
+    targeting::{BlockHit, delta},
+    terrain::Terrain,
+    world_entities::{Entity, Kind},
+    world_mobs::{Attacker, Target},
+    world_save::{self, LoadedChunk, PlayerData, Save},
+    world_tick::{self, Weather},
+    world_tiles::{Piston, Tile},
+};
+use anyhow::Result;
+use glam::{DVec3, IVec3};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+use web_time::{Duration, Instant};
+
+/// ChunkProviderLoadOrGenerate.canChunkExist: only chunks within 15 of the player's exist.
+const WINDOW: i32 = 15;
+/// Minecraft.func_6255_d's chunks: 17 by 17 around the player.
+const BUILT: usize = 17 * 17;
+/// How far from its centre, in chunks, a loading screen builds.
+const BUILT_RADIUS: i32 = 9;
+/// World.updateBlocksAndPlayCaveSounds ticks, and so loads, the chunks within 9.
+const TICKED: i32 = 9;
+
+pub struct LocalWorld {
+    /// The session's terrain, held here while the world runs.
+    pub(crate) terrain: Terrain,
+    save: Save<()>,
+    saving: saving::Saving,
+    autosave: Option<saving::Autosave>,
+    unloading: BTreeMap<ChunkKey, saving::PendingUnload>,
+    prefetch: BTreeMap<ChunkKey, saving::Prefetched>,
+    stream_origin: Option<(ChunkKey, i32)>,
+    stream_wanted: BTreeSet<(i32, ChunkKey)>,
+    /// Preserved `Level` NBT (TerrainPopulated, entities, tile entities); new chunks start without.
+    extra: BTreeMap<ChunkKey, Tag>,
+    generator: Arc<Generator>,
+    /// The worker making chunks ahead of the loading.
+    generating: generating::Generating,
+    /// Chunks generated on the game thread, and the time they took.
+    generated_here: (u64, Duration),
+    /// Chunk.isModified.
+    modified: BTreeSet<ChunkKey>,
+    /// Chunk.hasEntities and lastSaveTime: chunks entities stand in or left, which save again
+    /// 600 ticks after their last save rather than as modified.
+    occupied: BTreeSet<ChunkKey>,
+    saved_at: BTreeMap<ChunkKey, i64>,
+    /// Chunks whose blocks or light changed, or that loaded or unloaded, for remeshing.
+    pub(crate) changed: BTreeSet<ChunkKey>,
+    /// Sections around individual block and light writes, already widened to
+    /// the neighbours whose meshes read them.
+    pub(crate) edited: crate::terrain::Dirty,
+    /// World.lightingToUpdate.
+    lights: light_queue::Queue,
+    /// World.scheduledTickTreeSet.
+    ticks: Ticks,
+    /// ChunkProviderLoadOrGenerate.blankChunk, read outside the loaded chunks.
+    empty: Arc<Chunk>,
+    /// Where writes to chunks that aren't loaded go.
+    scratch: Chunk,
+    /// World.rand.
+    random: JavaRandom,
+    /// World.updateLCG.
+    lcg: i32,
+    /// World.soundCounter: ticks until the next cave sound may play.
+    cave: i32,
+    pub(crate) weather: Weather,
+    /// World.skylightSubtracted.
+    sky_subtracted: i32,
+    pub(crate) time: i64,
+    pub(crate) difficulty: u8,
+    /// GameSettings.fancyGraphics, which Beta's snow rule reads through the leaves.
+    pub(crate) fancy: bool,
+    pub(crate) player: PlayerData,
+    pub(crate) spawn: IVec3,
+    /// ChunkProviderLoadOrGenerate.curChunkX/Y, set from the player each tick.
+    centre: ChunkKey,
+    /// How far around the player the renderer asks for chunks.
+    view: i32,
+    chunk_limit: i32,
+    /// World.findingSpawnPoint: chunks outside the window may load.
+    finding_spawn: bool,
+    /// Where lightning struck since the session last looked, with the seed of each bolt's
+    /// random.
+    pub(crate) strikes: Vec<(IVec3, i64)>,
+    /// Minecraft.func_6255_d after a portal or a respawn, one loading screen after another.
+    /// The world waits until they're all built.
+    building: Vec<Building>,
+    /// The lightning bolts still flashing (World.weatherEffects).
+    bolts: Vec<world_tick::Bolt>,
+    /// World.loadedEntityList, by ID in the order they joined.
+    pub(crate) entities: BTreeMap<i32, Entity>,
+    /// Entity.nextEntityID. The player is 1.
+    next_entity: i32,
+    /// Entities that left the world since the session last looked, and whether the player
+    /// picked them up.
+    pub(crate) gone: Vec<(i32, bool)>,
+    /// World.setEntityState since the session last looked: an entity and its status.
+    pub(crate) statuses: Vec<(i32, u8)>,
+    /// Math.random, which entity constructors use.
+    math: JavaRandom,
+    /// The player's Entity.rand.
+    player_random: JavaRandom,
+    life: Life,
+    pub(crate) player_events: Vec<PlayerEvent>,
+    /// World.loadedTileEntityList for the kinds Oxide runs; the rest stay in the chunk NBT.
+    tiles: BTreeMap<(i32, i32, i32), Tile>,
+    open: Option<Open>,
+    window_id: u8,
+    /// The Random of BlockChest, BlockFurnace and BlockDispenser, scattering contents.
+    block_random: JavaRandom,
+    /// Notes played since the session last looked: where, the instrument and the pitch.
+    pub(crate) notes: Vec<(IVec3, u8, u8)>,
+    /// Seeds each entity's own Entity.rand, a new Random().
+    entity_seeds: JavaRandom,
+    /// Where the player stands in World.loadedEntityList: entities with lower IDs update
+    /// before it.
+    player_order: i32,
+    /// Which tile entity is at each place, so a window can tell a replaced one from its own
+    /// (TileEntityChest.isUsableByPlayer compares the object).
+    serials: BTreeMap<(i32, i32, i32), u64>,
+    next_serial: u64,
+    /// Entity.onGround for the player, from the movement code.
+    pub(crate) on_ground: bool,
+    /// Container.isUsableByPlayer failed: EntityPlayerSP.closeScreen.
+    pub(crate) must_close: bool,
+    /// Sounds the world played since the session last looked.
+    pub(crate) sounds: Vec<crate::sound_rules::Sound>,
+    /// World.playAuxSFX since the session last looked: the effect, where, and its data.
+    pub(crate) effects: Vec<(i32, IVec3, i32)>,
+    /// Item.itemRand.
+    item_random: JavaRandom,
+    /// Explosions since the session last looked, for their particles: where, how big, and
+    /// the blocks they took.
+    pub(crate) explosions: Vec<(DVec3, f32, Vec<IVec3>)>,
+    /// World.spawnParticle since the session last looked: which, where, and its speed.
+    pub(crate) particles: Vec<(crate::ambient_particles::Spawned, DVec3, DVec3)>,
+    /// Motion explosions and mobs gave the player since the session last looked.
+    pub(crate) push: DVec3,
+    /// The player's motionY is below zero, as it is standing too: hits do one more.
+    pub(crate) falling: bool,
+    /// The player's Entity.ySize, from the movement code each frame.
+    pub(crate) y_size: f32,
+    /// The player's motion, from the movement code each frame, and what a knockback made it.
+    pub(crate) motion: DVec3,
+    pub(crate) knocked: Option<DVec3>,
+    /// The player's name (a tame wolf's owner) and the hotbar slot in hand.
+    pub(crate) username: String,
+    pub(crate) selected: u8,
+    /// The mob taken out of `entities` while it ticks.
+    ticking: Option<(i32, crate::world_mobs::Species)>,
+    /// EntityPlayer.bedChunkCoordinates: the bed slept in.
+    pub(crate) bed: Option<IVec3>,
+    /// World.allPlayersSleeping.
+    all_sleeping: bool,
+    /// Where the world moved the player (waking up), for the session's movement.
+    pub(crate) moved: Option<DVec3>,
+    /// Chat lines for the player (EntityPlayerSP.addChatMessage).
+    pub(crate) messages: Vec<&'static str>,
+    /// TileEntityDispenser.dispenserRandom: each dispenser's own in Beta, seeded by the clock.
+    dispenser_random: JavaRandom,
+    /// How far moving blocks pushed the player since the session last looked.
+    pub(crate) shove: DVec3,
+    /// The player's Entity.ridingEntity, by ID.
+    pub(crate) vehicle: Option<i32>,
+    /// A pig the player rode fell more than five blocks ("When Pigs Fly").
+    pub(crate) flew_pig: bool,
+    /// The player's steering while riding, as the session works it out: its input at 0.02 in
+    /// the direction it looks (moveFlying).
+    pub(crate) riding_input: DVec3,
+    /// EntityPlayer.fishEntity: the player's hook, and the hook itself once it went by itself.
+    pub(crate) hook: Option<i32>,
+    hook_left: Option<Entity>,
+    /// StatList.fishCaughtStat since the session last looked.
+    pub(crate) fish_caught: u64,
+    /// EntityPlayer.inPortal, timeInPortal (the last tick's, then this one's) and
+    /// timeUntilPortal.
+    in_portal: bool,
+    pub(crate) portal_time: (f32, f32),
+    portal_cooldown: i32,
+    /// Minecraft.usePortal is due at the end of the tick.
+    travelling: bool,
+    /// The level folder (SaveHandler.getSaveDirectory), where SinglePlayerCommands keeps its
+    /// settings and waypoints.
+    pub(crate) dir: std::path::PathBuf,
+    /// SinglePlayerCommands' settings the world follows.
+    pub(crate) cheats: commands::Cheats,
+    /// PlayerHelper.INV_BEFORE_DEATH: the armour and main inventory keepitems saved from a
+    /// death, back on respawning.
+    kept: Option<[Option<ItemStack>; 40]>,
+}
+
+/// What happened to the player since the session last looked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PlayerEvent {
+    /// A fresh hit: hurtTime and the hurt sound.
+    Hurt,
+    /// The hit that killed: the death sound, then EntityPlayer.onDeath.
+    Died,
+    /// Water put the player out: random.fizz.
+    Fizz,
+}
+
+/// EntityPlayerSP's EntityLiving state that Oxide's movement code doesn't keep.
+#[derive(Default)]
+struct Life {
+    /// Entity.ticksExisted.
+    ticks: i32,
+    /// heartsLife: the last fresh hit's invulnerability, counting down from 20.
+    hearts: i32,
+    /// field_9346_af: the last hit, which a stronger one tops up while invulnerable.
+    last_hit: i32,
+    /// damageRemainder: the twenty-fifths armour left over.
+    remainder: i32,
+    /// EntityLiving.deathTime: past 20 the dead player leaves the world.
+    death_time: i32,
+    /// Drowning hits and falls the movement code found, applied where EntityLiving.
+    /// onEntityUpdate and Entity.moveEntity would.
+    drowned: Vec<i32>,
+    falls: Vec<i32>,
+}
+
+/// ItemStack.damageItem on a slot: past its last use the item breaks.
+fn damage_item(slot: &mut Option<ItemStack>, amount: u16) {
+    let Some(mut stack) = *slot else {
+        return;
+    };
+    if amount == 0 || crate::registry::max_damage(stack.id) == 0 {
+        return;
+    }
+    stack.damage += amount;
+    if stack.damage > crate::registry::max_damage(stack.id) {
+        stack.count = stack.count.saturating_sub(1);
+        stack.damage = 0;
+    }
+    *slot = (stack.count > 0).then_some(stack);
+}
+
+/// EnumCreatureType: which spawning pass a mob belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Monster,
+    Creature,
+    Water,
+}
+
+impl Pass {
+    fn of(species: crate::world_mobs::Species) -> Self {
+        if species.hostile() {
+            Self::Monster
+        } else if species == crate::world_mobs::Species::Squid {
+            Self::Water
+        } else {
+            Self::Creature
+        }
+    }
+}
+
+/// BlockBed.headBlockToFootBlockMap: from the half without bit 8 to the other.
+fn bed_step(meta: u8) -> IVec3 {
+    [
+        IVec3::new(0, 0, 1),
+        IVec3::new(-1, 0, 0),
+        IVec3::new(0, 0, -1),
+        IVec3::new(1, 0, 0),
+    ][usize::from(meta & 3)]
+}
+
+/// A loading screen's build (Minecraft.func_6255_d): how many of the chunks around `centre`
+/// are built, the screen's title, and whether the Teleporter places the player after.
+#[derive(Clone, Copy)]
+struct Building {
+    next: usize,
+    title: &'static str,
+    centre: DVec3,
+    arrive: bool,
+}
+
+/// Entity.applyEntityCollision between a mob at `a` and something at `b`: the push `a` gets
+/// (and `b` the opposite), stronger the closer they are.
+fn collision_push(a: DVec3, b: DVec3) -> DVec3 {
+    let (mut dx, mut dz) = (a.x - b.x, a.z - b.z);
+    let mut far = dx.abs().max(dz.abs());
+    if far < f64::from(0.01_f32) {
+        return DVec3::ZERO;
+    }
+    far = f64::from(far.sqrt() as f32);
+    dx /= far;
+    dz /= far;
+    let near = (1. / far).min(1.);
+    dx *= near * f64::from(0.05_f32);
+    dz *= near * f64::from(0.05_f32);
+    DVec3::new(dx, 0., dz)
+}
+
+/// ItemSword and ItemTool's damage against entities; anything else does 1.
+fn weapon_damage(id: u16) -> i32 {
+    match id {
+        268 | 283 => 4,
+        272 => 6,
+        267 => 8,
+        276 => 10,
+        269 | 284 => 1,
+        273 => 2,
+        256 => 3,
+        277 => 4,
+        270 | 285 => 2,
+        274 => 3,
+        257 => 4,
+        278 => 5,
+        271 | 286 => 3,
+        275 => 4,
+        258 => 5,
+        279 => 6,
+        _ => 1,
+    }
+}
+
+fn take_one(slot: &mut Option<ItemStack>) {
+    if let Some(stack) = slot {
+        stack.count -= 1;
+        if stack.count == 0 {
+            *slot = None;
+        }
+    }
+}
+
+/// ItemSaddle.saddleEntity: an unsaddled pig takes it.
+fn saddle(mob: &mut Entity, slot: &mut Option<ItemStack>) {
+    let l = mob.living_mut();
+    if l.species == crate::world_mobs::Species::Pig && l.flags & 1 == 0 {
+        l.flags |= 1;
+        take_one(slot);
+    }
+}
+
+/// World.func_675_a: the share of points across the box, in steps of a little under half its
+/// size, that see `at` with no block in the way.
+fn exposure(terrain: &Terrain, at: DVec3, bb: BoundingBox) -> f32 {
+    let size = bb.max - bb.min;
+    let step = DVec3::ONE / (size * 2. + 1.);
+    let (mut clear, mut total) = (0, 0);
+    let mut x = 0_f32;
+    while x <= 1. {
+        let mut y = 0_f32;
+        while y <= 1. {
+            let mut z = 0_f32;
+            while z <= 1. {
+                let fraction = DVec3::new(x.into(), y.into(), z.into());
+                let point = bb.min + size * fraction;
+                if crate::targeting::trace(terrain, point, at, false).is_none() {
+                    clear += 1;
+                }
+                total += 1;
+                z = (f64::from(z) + step.z) as f32;
+            }
+            y = (f64::from(y) + step.y) as f32;
+        }
+        x = (f64::from(x) + step.x) as f32;
+    }
+    clear as f32 / total as f32
+}
+
+/// The order a Java HashSet of ChunkPosition gives back what was added in `cells`'s order, as
+/// HashMap does from Java 8: by bucket of the spread hash, then by when each was added (bins
+/// grown into trees are not modelled).
+fn hash_set_order(cells: Vec<IVec3>) -> Vec<IVec3> {
+    let mut capacity = 16_u32;
+    while cells.len() as u32 > capacity / 4 * 3 {
+        capacity *= 2;
+    }
+    let bucket = |p: &IVec3| {
+        let h =
+            p.x.wrapping_mul(8_976_890)
+                .wrapping_add(p.y.wrapping_mul(981_131))
+                .wrapping_add(p.z) as u32;
+        (h ^ h >> 16) & (capacity - 1)
+    };
+    let mut cells = cells;
+    cells.sort_by_key(bucket);
+    cells
+}
+
+/// The container window open on tile entities (or the workbench), whose slots fill the top in
+/// order.
+struct Open {
+    kind: u8,
+    at: Vec<IVec3>,
+    /// The tile entities it opened on.
+    serials: Vec<u64>,
+    /// The chest minecart it opened on instead.
+    cart: Option<i32>,
+}
+
+/// BlockContainer: the blocks that may hold a tile entity (Chunk.setChunkBlockTileEntity).
+fn container(id: u8) -> bool {
+    matches!(
+        id,
+        block::DISPENSER
+            | block::NOTE_BLOCK
+            | block::PISTON_MOVING
+            | block::SPAWNER
+            | block::CHEST
+            | block::FURNACE
+            | block::FURNACE_LIT
+            | block::SIGN
+            | block::WALL_SIGN
+            | block::JUKEBOX
+    )
+}
+
+fn tile_key(p: IVec3) -> (i32, i32, i32) {
+    (p.x, p.y, p.z)
+}
+
+fn chunk_of(p: IVec3) -> ChunkKey {
+    (p.x.div_euclid(16), p.z.div_euclid(16))
+}
+
+/// `MathHelper.floor_float((int)posX) >> 4`: Minecraft truncates the player's position toward
+/// zero before choosing the current chunk.
+fn current_chunk(feet: DVec3) -> ChunkKey {
+    ((feet.x as i32) >> 4, (feet.z as i32) >> 4)
+}
+
+fn clock() -> i64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as i64)
+}
+
+impl LocalWorld {
+    /// Minecraft.startWorld and changeWorld: open or create the level, find a new world's spawn,
+    /// build the terrain around the player ("Building terrain", `progress` 0 to 100), and place
+    /// a new player at the spawn.
+    pub fn open(
+        dir: &Path,
+        name: &str,
+        seed: &str,
+        difficulty: u8,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
+        Self::open_seeded(dir, name, seed, difficulty, cancel, clock())
+    }
+
+    /// `open` with the clock value that seeds World.rand and the other `new Random()`s, so
+    /// a new world's spawn search, mobs and weather repeat exactly (the benchmark's world).
+    pub fn open_seeded(
+        dir: &Path,
+        name: &str,
+        seed: &str,
+        difficulty: u8,
+        cancel: &AtomicBool,
+        clock: i64,
+    ) -> Result<Self> {
+        // SaveHandler.loadWorldInfo falls back to level.dat_old, so that isn't a new world.
+        let new = !crate::fs::is_file(&dir.join("level.dat"))
+            && !crate::fs::is_file(&dir.join("level.dat_old"));
+        if new {
+            world_save::create(dir, name, world_save::java_seed(seed))?;
+        }
+        let (save, files) = Save::open(dir)?.into_parts();
+        let dimension = save.load_player().ok().flatten().map_or(0, |p| p.dimension);
+        let mut world = Self {
+            time: save.time(),
+            terrain: Terrain::empty(),
+            extra: BTreeMap::new(),
+            generator: Arc::new(if dimension == -1 {
+                Generator::nether(save.seed())
+            } else {
+                Generator::new(save.seed())
+            }),
+            generating: generating::Generating::new(),
+            generated_here: (0, Duration::ZERO),
+            saving: saving::Saving::new(files)?,
+            autosave: None,
+            unloading: BTreeMap::new(),
+            prefetch: BTreeMap::new(),
+            stream_origin: None,
+            stream_wanted: BTreeSet::new(),
+            modified: BTreeSet::new(),
+            occupied: BTreeSet::new(),
+            saved_at: BTreeMap::new(),
+            changed: BTreeSet::new(),
+            edited: Default::default(),
+            lights: light_queue::Queue::default(),
+            ticks: Ticks::default(),
+            empty: Chunk::new(),
+            scratch: Arc::unwrap_or_clone(Chunk::new()),
+            // World.rand is a new Random(), seeded from the clock, and so is updateLCG's start.
+            random: JavaRandom::new(clock),
+            lcg: JavaRandom::new(clock ^ 0x5DEE_CE66).long() as i32,
+            cave: 0,
+            weather: save.weather(),
+            sky_subtracted: world_tick::sky_subtracted(save.time(), &save.weather()),
+            difficulty,
+            fancy: false,
+            player: Save::new_player(DVec3::ZERO),
+            spawn: IVec3::ZERO,
+            centre: (0, 0),
+            view: WINDOW,
+            chunk_limit: WINDOW,
+            finding_spawn: false,
+            strikes: Vec::new(),
+            bolts: Vec::new(),
+            building: Vec::new(),
+            entities: BTreeMap::new(),
+            next_entity: 2,
+            gone: Vec::new(),
+            statuses: Vec::new(),
+            math: JavaRandom::new(clock ^ 0x2545_F491),
+            player_random: JavaRandom::new(clock ^ 0x9E37_79B9),
+            life: Life::default(),
+            player_events: Vec::new(),
+            tiles: BTreeMap::new(),
+            open: None,
+            window_id: 0,
+            block_random: JavaRandom::new(clock ^ 0x7F4A_7C15),
+            notes: Vec::new(),
+            entity_seeds: JavaRandom::new(clock ^ 0x3C6E_F372),
+            player_order: 0,
+            serials: BTreeMap::new(),
+            next_serial: 0,
+            on_ground: true,
+            must_close: false,
+            sounds: Vec::new(),
+            effects: Vec::new(),
+            item_random: JavaRandom::new(clock ^ 0x1656_67B1),
+            explosions: Vec::new(),
+            particles: Vec::new(),
+            push: DVec3::ZERO,
+            falling: false,
+            y_size: 0.,
+            motion: DVec3::ZERO,
+            knocked: None,
+            username: String::new(),
+            selected: 0,
+            ticking: None,
+            bed: None,
+            all_sleeping: false,
+            moved: None,
+            messages: Vec::new(),
+            dispenser_random: JavaRandom::new(clock ^ 0x5BE0_CD19),
+            shove: DVec3::ZERO,
+            vehicle: None,
+            flew_pig: false,
+            riding_input: DVec3::ZERO,
+            hook: None,
+            hook_left: None,
+            fish_caught: 0,
+            in_portal: false,
+            portal_time: (0., 0.),
+            portal_cooldown: 0,
+            travelling: false,
+            dir: dir.to_owned(),
+            cheats: commands::Cheats::default(),
+            kept: None,
+            save,
+        };
+        // World's constructor: the saved player's dimension picks the world that opens.
+        world.player.dimension = dimension;
+        world.terrain.lighting.dimension = dimension;
+        if dimension == -1 {
+            world.saving.set_dimension(-1)?;
+        }
+        world.terrain.lighting.climate = Arc::new(crate::biome::Climate::new(world.save.seed()));
+        if new {
+            world.finding_spawn = true;
+            let spawn = world.find_spawn()?;
+            world.finding_spawn = false;
+            world.save.set_spawn(spawn);
+        }
+        // The World constructor's first soundCounter.
+        world.cave = world.random.int(12000) as i32;
+        world.spawn = world.save.spawn();
+        // Minecraft.changeWorld builds the terrain around the spawn point while there is no
+        // player yet; a saved player is read afterwards (World.spawnPlayerWithLoadedChunks).
+        let spawn = world.spawn;
+        world.centre = (spawn.x >> 4, spawn.z >> 4);
+        world.build_terrain(spawn.as_dvec3(), cancel)?;
+        // The EntityPlayer constructor: feet one block above the spawn point.
+        let feet = spawn.as_dvec3() + DVec3::new(0.5, 1., 0.5);
+        world.player = match world.save.load_player()? {
+            Some(player) => player,
+            None => world.new_player(feet),
+        };
+        (world.motion, world.on_ground) = (world.player.motion, world.player.on_ground);
+        world.centre = current_chunk(world.player.feet);
+        // EntityPlayer.readEntityFromNBT: a player saved asleep gets up beside the bed at posY.
+        if world.player.sleeping {
+            let bed = world.eyes().floor().as_ivec3();
+            let (x, z) = chunk_of(bed);
+            for (dx, dz) in (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz))) {
+                world.load((x + dx, z + dz))?;
+            }
+            world.bed = Some(bed);
+            world.wake(true, true, false);
+            world.centre = current_chunk(world.player.feet);
+        }
+        world.player_order = world.next_entity;
+        // World.isNewWorld: saveWorldIndirectly.
+        if new {
+            world.save(true)?;
+        }
+        Ok(world)
+    }
+
+    /// Minecraft.func_6255_d, "Building terrain": the chunk under every 16th block within 128
+    /// of `at`, draining the light after each.
+    fn build_terrain(&mut self, at: DVec3, cancel: &AtomicBool) -> Result<()> {
+        let (x, z) = (at.x as i32, at.z as i32);
+        for dx in (-128..=128).step_by(16) {
+            for dz in (-128..=128).step_by(16) {
+                anyhow::ensure!(!cancel.load(Ordering::Relaxed), "World loading cancelled");
+                self.load(chunk_of(IVec3::new(x + dx, 64, z + dz)))?;
+                light_queue::drain(self);
+            }
+        }
+        Ok(())
+    }
+
+    /// A new EntityPlayerSP at `feet`: EntityPlayer.preparePlayerToSpawn raises it until
+    /// clear, and PlayerControllerSP.flipPlayer turns it to face north.
+    fn new_player(&self, feet: DVec3) -> PlayerData {
+        let mut player = Save::new_player(feet);
+        // Entity.preparePlayerToSpawn rises while posY, at the eyes, is above 0.
+        while player.feet.y + f64::from(1.62_f32) > 0. && self.colliding(player.feet) {
+            player.feet.y += 1.;
+        }
+        player.yaw = -180.;
+        player
+    }
+
+    /// World.getFirstUncoveredBlock.
+    fn first_uncovered(&mut self, x: i32, z: i32) -> Result<u8> {
+        self.load(chunk_of(IVec3::new(x, 0, z)))?;
+        let mut y = 63;
+        while self.terrain.block(IVec3::new(x, y + 1, z)) != block::AIR {
+            y += 1;
+        }
+        Ok(self.terrain.block(IVec3::new(x, y, z)))
+    }
+
+    /// World.getInitialSpawnLocation: a random walk from (0, 0) to the first column topped by
+    /// sand. World.rand is unseeded here, so the spawn differs between new worlds of one seed.
+    fn find_spawn(&mut self) -> Result<IVec3> {
+        let step = |random: &mut JavaRandom| random.int(64) as i32 - random.int(64) as i32;
+        let (mut x, mut z) = (0, 0);
+        while self.first_uncovered(x, z)? != block::SAND {
+            x += step(&mut self.random);
+            z += step(&mut self.random);
+        }
+        Ok(IVec3::new(x, 64, z))
+    }
+
+    #[cfg(test)]
+    fn first_uncovered_loaded(&self, x: i32, z: i32) -> u8 {
+        let mut y = 63;
+        while self.terrain.block(IVec3::new(x, y + 1, z)) != block::AIR {
+            y += 1;
+        }
+        self.terrain.block(IVec3::new(x, y, z))
+    }
+
+    fn colliding(&self, feet: DVec3) -> bool {
+        let body = crate::player::body(feet);
+        let (min, max) = (body.min.floor().as_ivec3(), body.max.floor().as_ivec3());
+        // World.getCollidingBoundingBoxes looks a block lower too, for fences.
+        (min.x..=max.x).any(|x| {
+            (min.y - 1..=max.y).any(|y| {
+                (min.z..=max.z).any(|z| {
+                    self.terrain
+                        .collision(IVec3::new(x, y, z))
+                        .any(|b| b.intersects(body))
+                })
+            })
+        })
+    }
+
+    /// Runs block code on the world with World.rand.
+    fn blocks<R>(&mut self, f: impl FnOnce(&mut Blocks<'_, Self>) -> R) -> R {
+        let random = std::mem::replace(&mut self.random, JavaRandom::new(0));
+        let mut blocks = Blocks::new(self, JavaRandom::new(0), random);
+        let result = f(&mut blocks);
+        self.random = blocks.world_random;
+        result
+    }
+
+    /// World.setBlockAndMetadataWithNotify.
+    fn set_block(&mut self, p: IVec3, id: u8, meta: u8) -> bool {
+        if !(0..128).contains(&p.y) || !self.terrain.chunks.contains_key(&chunk_of(p)) {
+            return false;
+        }
+        let before = self.terrain.block_state(p);
+        self.blocks(|b| b.set_with_meta_notify(p, id, meta));
+        self.terrain.block_state(p) != before
+    }
+
+    pub(crate) fn light(&mut self) {
+        light_queue::step(self, 500);
+    }
+
+    /// Minecraft.runTick: World.updateEntities, then World.tick for the weather, sky, time and
+    /// autosave, and scheduled and random ticks.
+    pub(crate) fn tick(&mut self) -> Result<()> {
+        self.centre = current_chunk(self.player.feet);
+        self.update_entities();
+        self.cheat_tick();
+        self.tick_tiles();
+        // World.updateWeather: the Nether has none.
+        if !self.in_nether() {
+            self.weather.update(&mut self.random);
+        }
+        // World.isAllPlayersFullyAsleep: unless a monster comes for the sleeper, morning,
+        // everyone up, and the rain stops.
+        if self.all_sleeping
+            && self.player.sleeping
+            && self.player.sleep_timer >= 100
+            && !(self.difficulty >= 1 && self.sleep_spawn())
+        {
+            let time = self.time + 24000;
+            self.time = time - time % 24000;
+            self.all_sleeping = false;
+            if self.player.sleeping {
+                self.wake(false, false, true);
+            }
+            self.weather.rain_time = 0;
+            self.weather.raining = false;
+            self.weather.thunder_time = 0;
+            self.weather.thundering = false;
+        }
+        self.spawn_mobs();
+        // WorldProviderHell.calculateCelestialAngle is always midnight.
+        self.sky_subtracted = if self.in_nether() {
+            11
+        } else {
+            world_tick::sky_subtracted(self.time, &self.weather)
+        };
+        let time = self.time + 1;
+        // SaveHandler and McRegionChunkLoader print a failed save and carry on.
+        if time % 40 == 0
+            && let Err(error) = self.save(false)
+        {
+            eprintln!("Autosave failed: {error:#}");
+        }
+        self.time = time;
+        self.blocks(|b| b.run_ticks());
+        let (centre, mut lcg) = (self.centre, self.lcg);
+        // EntityLightningBolt sets fire only at difficulty Normal or Hard.
+        let ignite = self.difficulty >= 2;
+        let mut seeds = std::mem::replace(&mut self.entity_seeds, JavaRandom::new(0));
+        let mut cave = self.cave;
+        let listener = Some(self.eyes());
+        let bolts = self
+            .blocks(|b| b.random_ticks(centre, &mut lcg, ignite, &mut seeds, &mut cave, listener));
+        self.cave = cave;
+        self.entity_seeds = seeds;
+        self.lcg = lcg;
+        self.strikes.extend(bolts.iter().map(|b| (b.at, b.seed)));
+        self.bolts.extend(bolts);
+        if std::mem::take(&mut self.travelling) {
+            self.leave()?;
+            let title = if self.in_nether() {
+                "Entering the Nether"
+            } else {
+                "Leaving the Nether"
+            };
+            let centre = self.player.feet;
+            self.building.push(Building {
+                next: 0,
+                title,
+                centre,
+                arrive: true,
+            });
+        }
+        Ok(())
+    }
+
+    /// WorldProvider.isHellWorld.
+    pub(crate) fn in_nether(&self) -> bool {
+        self.player.dimension == -1
+    }
+
+    /// Minecraft.func_6255_d a step at a time: builds the chunks around the player for up to
+    /// `budget`, in the same order, then the Teleporter places the player.
+    pub(crate) fn build_some(&mut self, budget: Duration) -> Result<()> {
+        let Some(&Building {
+            mut next,
+            centre,
+            arrive,
+            ..
+        }) = self.building.first()
+        else {
+            return Ok(());
+        };
+        let start = Instant::now();
+        let (x, z) = (centre.x as i32, centre.z as i32);
+        let key = |n: usize| {
+            let (dx, dz) = (n / 17 * 16, n % 17 * 16);
+            chunk_of(IVec3::new(x - 128 + dx as i32, 64, z - 128 + dz as i32))
+        };
+        // Prefetch reads and generation while keeping installation in arrival order.
+        self.generating.collect();
+        for n in next..(next + saving::PREFETCH).min(BUILT) {
+            let k = key(n);
+            if !self.terrain.chunks.contains_key(&k) {
+                self.ask_for_chunk(k)?;
+                // Start generation for completed misses even if an earlier chunk is pending.
+                if matches!(
+                    self.prefetch.get_mut(&k).and_then(saving::Prefetched::poll),
+                    Some(Ok(None))
+                ) {
+                    self.generating.ask(&self.generator, k);
+                }
+            }
+        }
+        while next < BUILT && start.elapsed() < budget {
+            let k = key(next);
+            if !self.install_prefetched(k) {
+                break;
+            }
+            light_queue::drain(self);
+            next += 1;
+        }
+        if next < BUILT {
+            self.building[0].next = next;
+        } else {
+            self.building.remove(0);
+            if arrive {
+                self.arrive(true);
+            }
+        }
+        Ok(())
+    }
+
+    /// The loading screen while the terrain is built: its title and LoadingScreenRenderer's
+    /// percentage.
+    pub(crate) fn building(&self) -> Option<(&'static str, u8)> {
+        self.building
+            .first()
+            .map(|b| (b.title, (b.next * 100 / BUILT) as u8))
+    }
+
+    /// Minecraft.usePortal and changeWorld up to the new world: off any mount, an eighth or
+    /// eight times as far out, the old world saved and dropped, and the new one's generator.
+    fn leave(&mut self) -> Result<()> {
+        let to = if self.in_nether() { 0 } else { -1 };
+        // World.setEntityDead: off its mount.
+        if let Some(v) = self.vehicle.take()
+            && let Some(mount) = self.entities.get_mut(&v)
+        {
+            mount.rider = None;
+        }
+        let scale = if to == -1 { 1. / 8. } else { 8. };
+        self.player.feet.x *= scale;
+        self.player.feet.z *= scale;
+        self.player.dimension = to;
+        // Minecraft.changeWorld: the old world is saved and left.
+        self.save(true)?;
+        let keys: Vec<ChunkKey> = self.terrain.chunks.keys().copied().collect();
+        for key in keys {
+            self.terrain.unload_signs(key);
+            self.changed.insert(key);
+        }
+        self.terrain.chunks.clear();
+        self.terrain.pistons.clear();
+        self.gone
+            .extend(self.entities.keys().map(|&id| (id, false)));
+        self.entities.clear();
+        self.bolts.clear();
+        self.tiles.clear();
+        self.serials.clear();
+        self.extra.clear();
+        self.modified.clear();
+        self.occupied.clear();
+        self.saved_at.clear();
+        self.lights = light_queue::Queue::default();
+        self.ticks = Ticks::default();
+        self.saving.set_dimension(to)?;
+        self.prefetch.clear();
+        self.stream_origin = None;
+        let seed = self.save.seed();
+        self.generator = Arc::new(if to == -1 {
+            Generator::nether(seed)
+        } else {
+            Generator::new(seed)
+        });
+        self.terrain.lighting.dimension = to;
+        self.centre = current_chunk(self.player.feet);
+        Ok(())
+    }
+
+    /// The end of Minecraft.usePortal, the terrain built: the Teleporter puts a living player
+    /// in the nearest portal, or a new one.
+    fn arrive(&mut self, alive: bool) {
+        if alive {
+            // Minecraft.usePortal calls setLocationAndAngles twice, and each adds yOffset to
+            // posY, so the Teleporter measures from 3.24 above the eyes.
+            let eyes = self.eyes() + DVec3::Y * (f64::from(1.62_f32) * 2.);
+            let mut random = JavaRandom::new(clock());
+            let mut spot = self.blocks(|b| b.find_portal(eyes));
+            if spot.is_none() {
+                self.blocks(|b| b.make_portal(eyes, &mut random));
+                spot = self.blocks(|b| b.find_portal(eyes));
+            }
+            if let Some(feet) = spot {
+                self.player.feet = feet;
+                self.player.pitch = 0.;
+            }
+            self.knocked = Some(DVec3::ZERO);
+            self.moved = Some(self.player.feet);
+        }
+        self.centre = current_chunk(self.player.feet);
+        self.player_order = self.next_entity;
+    }
+
+    pub(crate) fn seed(&self) -> i64 {
+        self.save.seed()
+    }
+
+    /// TileEntitySign text from the sign editor.
+    pub(crate) fn sign(&mut self, pos: IVec3, lines: [String; 4]) {
+        if matches!(self.terrain.block(pos), block::SIGN | block::WALL_SIGN) {
+            self.terrain.update_sign(pos, lines);
+            self.modified.insert(chunk_of(pos));
+        }
+    }
+}
+
+/// InventoryPlayer.addItemStackToInventory over window-0 slots: a damaged item takes the first
+/// empty slot; anything else tops up matching stacks, then fills empty slots, hotbar first.
+/// Returns whether all of it went in, as Java's last pass reports.
+pub(crate) fn give(slots: &mut [Option<ItemStack>; 45], stack: &mut ItemStack) -> bool {
+    if stack.count == 0 {
+        return false;
+    }
+    let slot = |i: usize| if i < 9 { 36 + i } else { i };
+    let empty = |slots: &[Option<ItemStack>; 45]| (0..36).find(|&i| slots[slot(i)].is_none());
+    if crate::registry::max_damage(stack.id) > 0 && stack.damage > 0 {
+        if let Some(i) = empty(slots) {
+            slots[slot(i)] = Some(*stack);
+            stack.count = 0;
+        }
+        return stack.count == 0;
+    }
+    loop {
+        let before = stack.count;
+        let max = crate::registry::max_stack(stack.id).min(64);
+        let joins = (0..36).find(|&i| {
+            slots[slot(i)].is_some_and(|s| {
+                crate::item_names::same_kind(s, *stack)
+                    && max > 1
+                    && !(crate::registry::max_damage(s.id) > 0 && s.damage > 0)
+                    && s.count < max
+            })
+        });
+        if let Some(i) = joins.or_else(|| empty(slots)) {
+            let s = slots[slot(i)].get_or_insert(ItemStack { count: 0, ..*stack });
+            let n = stack.count.min(max.saturating_sub(s.count));
+            s.count += n;
+            stack.count -= n;
+        }
+        if stack.count == 0 || stack.count == before {
+            break;
+        }
+    }
+    stack.count == 0
+}
+
+mod chunks;
+mod clicks;
+mod commands;
+pub(crate) use commands::{Cheats, Class, Npcs};
+mod entity_ticks;
+mod fishing;
+mod generating;
+mod level;
+mod life;
+mod minecarts;
+mod projectiles;
+mod saving;
+mod spawning;
+#[cfg(test)]
+mod test_world;
+mod tiles;
+mod vehicles;
+
+#[cfg(test)]
+mod tests;

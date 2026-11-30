@@ -1,0 +1,892 @@
+//! Player window 0: crafting 0..4, armor 5..8, storage 9..35, hotbar 36..44.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemStack {
+    pub id: u16,
+    pub count: u8,
+    pub damage: u16,
+}
+
+#[derive(Debug)]
+pub struct Window {
+    pub id: u8,
+    pub kind: u8,
+    pub title: String,
+    pub top_slots: usize,
+    pub slots: Vec<Option<ItemStack>>,
+    pub pending: Option<i16>,
+    pub progress: [i16; 3],
+    // A server result (including an empty result) wins until this grid changes.
+    server_crafting_grid: Option<Vec<Option<ItemStack>>>,
+    alpha: bool,
+}
+struct PendingClick {
+    window: u8,
+    action: i16,
+    before: Vec<Option<ItemStack>>,
+    after: Vec<Option<ItemStack>>,
+    cursor_before: Option<ItemStack>,
+    cursor_after: Option<ItemStack>,
+    crafted: Option<(ItemStack, bool)>,
+    slot_revisions: Vec<u64>,
+    cursor_revision: u64,
+    server_crafting_grid: Option<Vec<Option<ItemStack>>>,
+}
+#[derive(Default)]
+struct Drag {
+    button: u8,
+    slots: Vec<i16>,
+}
+pub struct Inventory {
+    player_server_crafting_grid: Option<Vec<Option<ItemStack>>>,
+    last_pickup_click: Option<(i16, web_time::Instant, ItemStack)>,
+    slot_revisions: Vec<u64>,
+    cursor_revision: u64,
+    retry_packets: std::collections::VecDeque<Vec<u8>>,
+    hotbar_pickups: [Option<web_time::Instant>; 9],
+    queued_clicks: std::collections::VecDeque<(i16, u8, bool)>,
+    drag: Option<Drag>,
+    pub confirmed_crafts: Vec<(ItemStack, bool)>,
+    /// What clicks outside the window threw, for singleplayer to drop (Container.slotClick).
+    pub thrown: Vec<ItemStack>,
+    pending_clicks: std::collections::VecDeque<PendingClick>,
+    pub window: Option<Window>,
+    pub cursor: Option<ItemStack>,
+    action: i16,
+    pub slots: [Option<ItemStack>; 45],
+    pub selected: u8,
+    /// The server's version. Alpha 1.2.6 and Beta 1.1_02 screens have Alpha's recipes, no
+    /// shift-click, and stacks told apart by ID alone.
+    pub version: crate::protocol::Version,
+}
+
+impl Default for Inventory {
+    fn default() -> Self {
+        Self {
+            player_server_crafting_grid: None,
+            last_pickup_click: None,
+            slot_revisions: Vec::new(),
+            cursor_revision: 0,
+            retry_packets: Default::default(),
+            hotbar_pickups: [None; 9],
+            queued_clicks: Default::default(),
+            drag: None,
+            confirmed_crafts: Vec::new(),
+            thrown: Vec::new(),
+            pending_clicks: Default::default(),
+            window: None,
+            cursor: None,
+            action: 0,
+            slots: [None; 45],
+            selected: 0,
+            version: Default::default(),
+        }
+    }
+}
+
+impl Inventory {
+    pub fn open_player(&mut self) {
+        self.cancel_pointer();
+        self.pending_clicks.clear();
+        self.retry_packets.clear();
+        self.slot_revisions = vec![0; 45];
+        self.window = Some(Window {
+            id: 0,
+            kind: 4,
+            title: "Crafting".into(),
+            top_slots: 9,
+            slots: self.slots.to_vec(),
+            pending: None,
+            progress: [0; 3],
+            server_crafting_grid: self.player_server_crafting_grid.clone(),
+            alpha: self.version.alpha_rules(),
+        });
+        refresh_crafting(self.window.as_mut().unwrap());
+    }
+
+    pub fn open(&mut self, id: u8, kind: u8, title: String, slots: u8) {
+        self.cancel_pointer();
+        self.pending_clicks.clear();
+        self.retry_packets.clear();
+        let slots = match kind {
+            // ContainerChest has size / 9 whole rows: Essentials' disposal and free signs
+            // send a 40-slot InventoryPlayer, so four rows and the player's slots after them.
+            0 => slots / 9 * 9,
+            1 => 10,
+            2 => 3,
+            3 => 9,
+            _ => slots,
+        };
+        self.cursor = None;
+        self.slot_revisions = vec![0; usize::from(slots) + 36];
+        self.window = Some(Window {
+            id,
+            kind,
+            title,
+            top_slots: usize::from(slots),
+            slots: vec![None; usize::from(slots) + 36],
+            pending: None,
+            progress: [0; 3],
+            server_crafting_grid: None,
+            alpha: self.version.alpha_rules(),
+        });
+    }
+    pub fn cancel_pointer(&mut self) {
+        self.last_pickup_click = None;
+        self.drag = None;
+        self.queued_clicks.clear();
+    }
+    pub fn pointer_down(&mut self, slot: i16, button: u8, shift: bool) {
+        self.pointer_down_at(slot, button, shift, web_time::Instant::now());
+    }
+    fn pointer_down_at(&mut self, slot: i16, button: u8, shift: bool, now: web_time::Instant) {
+        if button > 1 || slot == -1 {
+            return;
+        }
+        let previous = self.last_pickup_click.take();
+        if button == 0 && !shift && slot >= 0 {
+            if let Some((previous_slot, time, item)) = previous
+                && previous_slot == slot
+                && now.saturating_duration_since(time).as_millis() < 250
+                && self
+                    .cursor
+                    .is_some_and(|held| crate::item_names::same_kind(held, item))
+                && self
+                    .window
+                    .as_ref()
+                    .is_some_and(|w| slot_accepts(w.kind, slot as usize, Some(item)))
+                && crate::registry::max_stack(item.id) > 1
+            {
+                self.gather_stack();
+                self.drag = None;
+                return;
+            }
+            if self.cursor.is_none()
+                && let Some(item) = self
+                    .window
+                    .as_ref()
+                    .and_then(|w| w.slots.get(slot as usize))
+                    .copied()
+                    .flatten()
+            {
+                self.last_pickup_click = Some((slot, now, item));
+            }
+        }
+        // Beta ordinary clicks occur on mouse-down. Right-drag painting is a
+        // Oxide extension, encoded as ordinary right clicks on first entry.
+        self.drag = (button == 1 && self.cursor.is_some() && slot >= 0 && !shift).then(|| Drag {
+            button,
+            slots: vec![slot],
+        });
+        if self.queued_clicks.len() < 256 {
+            self.queued_clicks.push_back((slot, button, shift));
+        }
+    }
+    fn gather_stack(&mut self) {
+        let Some(held) = self.cursor else {
+            return;
+        };
+        let limit = crate::registry::max_stack(held.id);
+        if held.count >= limit {
+            return;
+        }
+        let Some(w) = &self.window else {
+            return;
+        };
+        let mut sources: Vec<_> = w
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                s.filter(|s| {
+                    crate::item_names::same_kind(*s, held)
+                        && slot_accepts(w.kind, i, Some(held))
+                        && slot_limit(w.kind, i, held.id) >= limit
+                })
+                .map(|s| (i, s.count))
+            })
+            .collect();
+        sources.sort_by_key(|&(i, count)| (count >= limit, i));
+        for (source, _) in sources {
+            let Some(carried) = self.cursor else {
+                break;
+            };
+            if carried.count >= limit || self.pending_clicks.len() >= 128 {
+                break;
+            }
+            let w = self.window.as_ref().unwrap();
+            let Some(stack) = w.slots[source] else {
+                continue;
+            };
+            if !crate::item_names::same_kind(carried, stack) {
+                continue;
+            }
+            let sequence = if u16::from(carried.count) + u16::from(stack.count) <= u16::from(limit)
+            {
+                vec![source, source]
+            } else {
+                // Ordinary Beta clicks cannot pull a partial stack into an
+                // occupied cursor. Temporarily park/swap it, merge, put the
+                // remainder back and restore the temporary slot exactly.
+                let temporary = w
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, s)| {
+                        *i != source
+                            && slot_accepts(w.kind, *i, Some(carried))
+                            && slot_limit(w.kind, *i, carried.id) >= carried.count
+                            && s.is_none_or(|s| !crate::item_names::same_kind(s, carried))
+                    })
+                    .min_by_key(|(i, s)| (s.is_some(), *i))
+                    .map(|(i, _)| i);
+                let Some(temporary) = temporary else {
+                    continue;
+                };
+                vec![temporary, source, temporary, source, temporary]
+            };
+            if self.pending_clicks.len() + sequence.len() > 128 {
+                break;
+            }
+            for slot in sequence {
+                if let Some(packet) = self.click(slot as i16, 0, false) {
+                    self.retry_packets.push_back(packet);
+                }
+            }
+        }
+    }
+    pub fn pointer_move(&mut self, slot: i16) {
+        let Some(drag) = &mut self.drag else {
+            return;
+        };
+        if slot < 0 || drag.slots.contains(&slot) {
+            return;
+        }
+        drag.slots.push(slot);
+        let (Some(held), Some(w)) = (self.cursor, &self.window) else {
+            return;
+        };
+        let index = slot as usize;
+        if w.slots.get(index).is_some_and(|s| {
+            s.is_none_or(|s| {
+                crate::item_names::same_kind(s, held)
+                    && s.count < slot_limit(w.kind, index, held.id)
+            })
+        }) && slot_accepts(w.kind, index, Some(held))
+            && self.queued_clicks.len() < 256
+        {
+            self.queued_clicks.push_back((slot, 1, false));
+        }
+    }
+    pub fn pointer_up(&mut self, button: u8) {
+        if self.drag.as_ref().is_some_and(|d| d.button == button) {
+            self.drag = None;
+        }
+    }
+    pub fn retry_click(&mut self, packet: Vec<u8>) {
+        self.retry_packets.push_front(packet);
+    }
+    pub fn next_click(&mut self) -> Option<Vec<u8>> {
+        self.window.as_ref()?;
+        if let Some(packet) = self.retry_packets.pop_front() {
+            return Some(packet);
+        }
+        if self.pending_clicks.len() >= 128 {
+            return None;
+        }
+        while let Some((slot, button, shift)) = self.queued_clicks.pop_front() {
+            if let Some(packet) = self.click(slot, button, shift) {
+                return Some(packet);
+            }
+        }
+        None
+    }
+    pub fn click(&mut self, slot: i16, button: u8, shift: bool) -> Option<Vec<u8>> {
+        // GuiContainer.mouseClicked in Alpha: no shift transfer, and same ID is same item.
+        let alpha = self.version.alpha_rules();
+        let shift = shift && !alpha;
+        let same = |a: ItemStack, b: ItemStack| {
+            if alpha {
+                a.id == b.id
+            } else {
+                crate::item_names::same_kind(a, b)
+            }
+        };
+        let w = self.window.as_mut()?;
+        if self.pending_clicks.len() >= 128 || button > 1 {
+            return None;
+        }
+        refresh_crafting(w);
+        let mut after = w.slots.clone();
+        let mut cursor = self.cursor;
+        let expected = if slot == -999 {
+            if let Some(c) = &mut cursor {
+                let count = if button == 0 { c.count } else { 1 };
+                if self.thrown.len() < 64 {
+                    self.thrown.push(ItemStack { count, ..*c });
+                }
+                if button == 0 || c.count <= 1 {
+                    cursor = None;
+                } else {
+                    c.count -= 1;
+                }
+            }
+            None
+        } else {
+            let index = usize::try_from(slot).ok()?;
+            let original = *after.get(index)?;
+            if index == 0 && matches!(w.kind, 1 | 4) {
+                let output = original?;
+                if shift {
+                    let mut moving = output;
+                    let indices = (w.top_slots..after.len()).rev().collect();
+                    merge_into(&mut after, &mut moving, indices);
+                    if moving.count < output.count {
+                        consume_recipe(&mut after, w.kind, alpha);
+                    }
+                } else if cursor.is_none_or(|c| {
+                    same(c, output)
+                        && u16::from(c.count) + u16::from(output.count)
+                            <= u16::from(crate::registry::max_stack(c.id))
+                }) {
+                    cursor = Some(ItemStack {
+                        count: cursor.map_or(0, |c| c.count) + output.count,
+                        ..output
+                    });
+                    consume_recipe(&mut after, w.kind, alpha);
+                }
+                if shift && after == w.slots {
+                    None
+                } else {
+                    original
+                }
+            } else if shift && w.kind == 3 {
+                // ContainerDispenser inherits Beta's no-op shift transfer.
+                original
+            } else if shift {
+                let mut moving = original?;
+                let range = if matches!(w.kind, 1 | 2 | 4) && index >= w.top_slots {
+                    if index < w.top_slots + 27 {
+                        w.top_slots + 27..w.top_slots + 36
+                    } else {
+                        w.top_slots..w.top_slots + 27
+                    }
+                } else if index < w.top_slots {
+                    w.top_slots..after.len()
+                } else {
+                    0..w.top_slots
+                };
+                let mut indices: Vec<_> = range
+                    .filter(|&i| i != index && slot_accepts(w.kind, i, Some(moving)))
+                    .collect();
+                // Container.func_28125_a: only a chest and the furnace result fill from the
+                // end; the crafting grid and the armour fill from the first slot.
+                if index < w.top_slots && !matches!(w.kind, 1 | 4) && (w.kind != 2 || index == 2) {
+                    indices.reverse();
+                }
+                for &i in &indices {
+                    if let Some(dest) = &mut after[i]
+                        && crate::item_names::same_kind(*dest, moving)
+                    {
+                        let amount = moving
+                            .count
+                            .min(crate::registry::max_stack(moving.id).saturating_sub(dest.count));
+                        dest.count += amount;
+                        moving.count -= amount;
+                    }
+                }
+                for &i in &indices {
+                    if moving.count == 0 {
+                        break;
+                    }
+                    if after[i].is_none() {
+                        let amount = moving.count.min(crate::registry::max_stack(moving.id));
+                        after[i] = Some(ItemStack {
+                            count: amount,
+                            ..moving
+                        });
+                        moving.count -= amount;
+                    }
+                }
+                if moving.count == original.unwrap().count {
+                    if matches!(w.kind, 1 | 2 | 4) {
+                        None
+                    } else {
+                        original
+                    }
+                } else {
+                    after[index] = (moving.count > 0).then_some(moving);
+                    original
+                }
+            } else {
+                match (cursor, original) {
+                    (None, Some(mut item)) => {
+                        let n = if button == 0 {
+                            item.count
+                        } else {
+                            item.count.div_ceil(2)
+                        };
+                        cursor = Some(ItemStack { count: n, ..item });
+                        item.count -= n;
+                        after[index] = (item.count > 0).then_some(item);
+                    }
+                    (Some(mut held), None) => {
+                        if slot_accepts(w.kind, index, Some(held)) {
+                            let n = if button == 0 {
+                                held.count.min(slot_limit(w.kind, index, held.id))
+                            } else {
+                                1
+                            };
+                            after[index] = Some(ItemStack { count: n, ..held });
+                            held.count -= n;
+                            cursor = (held.count > 0).then_some(held);
+                        }
+                    }
+                    (Some(mut held), Some(mut item)) => {
+                        if same(held, item) {
+                            if slot_accepts(w.kind, index, Some(held)) {
+                                let n = held.count.min(if button == 0 { u8::MAX } else { 1 }).min(
+                                    slot_limit(w.kind, index, item.id).saturating_sub(item.count),
+                                );
+                                item.count += n;
+                                held.count -= n;
+                                after[index] = Some(item);
+                                cursor = (held.count > 0).then_some(held);
+                            } else if u16::from(held.count) + u16::from(item.count)
+                                <= u16::from(crate::registry::max_stack(held.id))
+                            {
+                                held.count += item.count;
+                                after[index] = None;
+                                cursor = Some(held);
+                            }
+                        } else if slot_accepts(w.kind, index, Some(held))
+                            && held.count <= slot_limit(w.kind, index, held.id)
+                        {
+                            after[index] = Some(held);
+                            cursor = Some(item);
+                        }
+                    }
+                    _ => {}
+                }
+                original
+            }
+        };
+        // Ordinary inventory clicks do not change the crafting matrix in Java.
+        // Recompute only when ingredients changed; otherwise retain slot 0.
+        if crafting_grid(&after, w.kind) != crafting_grid(&w.slots, w.kind) {
+            refresh_slots(&mut after, w.kind, alpha);
+        }
+        self.action = self.action.wrapping_add(1);
+        if w.pending.is_none() {
+            w.pending = Some(self.action);
+        }
+        let crafted = if ((slot == 0 && matches!(w.kind, 1 | 4)) || (slot == 2 && w.kind == 2))
+            && (after != w.slots || cursor != self.cursor)
+        {
+            expected.map(|item| (item, w.kind == 2))
+        } else {
+            None
+        };
+        self.pending_clicks.push_back(PendingClick {
+            window: w.id,
+            action: self.action,
+            before: w.slots.clone(),
+            after: after.clone(),
+            cursor_before: self.cursor,
+            cursor_after: cursor,
+            crafted,
+            slot_revisions: self.slot_revisions.clone(),
+            cursor_revision: self.cursor_revision,
+            server_crafting_grid: w.server_crafting_grid.clone(),
+        });
+        w.slots = after;
+        refresh_crafting(w);
+        self.cursor = cursor;
+        player_slots_from(&mut self.slots, w);
+        Some(match self.version {
+            crate::protocol::Version::Beta11 => {
+                crate::protocol::beta11::window_click(w.id, slot, button, self.action, expected)
+            }
+            _ => crate::protocol::window_click(w.id, slot, button, self.action, shift, expected),
+        })
+    }
+    pub fn transaction(&mut self, id: u8, action: i16, accepted: bool) {
+        let Some(w) = &mut self.window else {
+            return;
+        };
+        if w.id != id {
+            return;
+        }
+        let Some(index) = self
+            .pending_clicks
+            .iter()
+            .position(|p| p.window == id && p.action == action)
+        else {
+            return;
+        };
+        if accepted {
+            if let Some(p) = self.pending_clicks.remove(index)
+                && let Some(crafted) = p.crafted
+            {
+                self.confirmed_crafts.push(crafted);
+            }
+        } else {
+            // Undo this action and dependent predictions in reverse order. A
+            // server correction has its own revision and must never be undone.
+            let preserve_result = w.server_crafting_grid.is_some()
+                && self.slot_revisions.first() != self.pending_clicks[index].slot_revisions.first();
+            for p in self.pending_clicks.drain(index..).rev() {
+                for (i, slot) in w.slots.iter_mut().enumerate() {
+                    if self.slot_revisions[i] == p.slot_revisions[i] && *slot == p.after[i] {
+                        *slot = p.before[i];
+                    }
+                }
+                if self.cursor_revision == p.cursor_revision && self.cursor == p.cursor_after {
+                    self.cursor = p.cursor_before;
+                }
+                if self.slot_revisions.first() == p.slot_revisions.first() {
+                    w.server_crafting_grid = p.server_crafting_grid;
+                }
+            }
+            self.queued_clicks.clear();
+            self.retry_packets.clear();
+            self.drag = None;
+            if preserve_result {
+                w.server_crafting_grid = crafting_grid(&w.slots, w.kind).map(<[_]>::to_vec);
+            }
+            refresh_crafting(w);
+        }
+        w.pending = self.pending_clicks.front().map(|p| p.action);
+        player_slots_from(&mut self.slots, w);
+    }
+    /// A click made now and sent with the next ones, as TabCrafting.setupRecipe makes its
+    /// clicks one after another. False when it could not be made.
+    pub fn click_now(&mut self, slot: i16, button: u8, shift: bool) -> bool {
+        match self.click(slot, button, shift) {
+            Some(packet) => {
+                self.retry_packets.push_back(packet);
+                true
+            }
+            None => false,
+        }
+    }
+    /// Singleplayer's own change to the player's slots, which the open window shows too.
+    pub fn set_player_slots(&mut self, slots: [Option<ItemStack>; 45]) {
+        self.slots = slots;
+        if let Some(w) = &mut self.window {
+            if w.id == 0 {
+                w.slots[..45].copy_from_slice(&slots);
+            } else {
+                let top = w.top_slots;
+                w.slots[top..top + 36].copy_from_slice(&slots[9..45]);
+            }
+        }
+    }
+    /// Singleplayer's own change to the open window's slots (Slot.putStack), which the
+    /// player's slots keep too.
+    pub fn edit_window(&mut self, edit: impl FnMut(&mut Option<ItemStack>)) {
+        let Some(w) = &mut self.window else {
+            return;
+        };
+        w.slots.iter_mut().for_each(edit);
+        refresh_crafting(w);
+        player_slots_from(&mut self.slots, w);
+    }
+    pub fn hotbar(&self) -> &[Option<ItemStack>] {
+        &self.slots[36..45]
+    }
+    pub fn held(&self) -> Option<ItemStack> {
+        self.slots[36 + usize::from(self.selected)]
+    }
+
+    pub fn set_slot(&mut self, window: u8, slot: i16, stack: Option<ItemStack>) {
+        self.set_slot_at(window, slot, stack, web_time::Instant::now());
+    }
+
+    fn set_slot_at(
+        &mut self,
+        window: u8,
+        slot: i16,
+        stack: Option<ItemStack>,
+        now: web_time::Instant,
+    ) {
+        if window == 0 && (36..45).contains(&slot) {
+            let index = slot as usize;
+            self.hotbar_pickups[index - 36] = stack
+                .filter(|new| {
+                    new.count > 0 && self.slots[index].is_none_or(|old| old.count < new.count)
+                })
+                .map(|_| now);
+        }
+        // NetClientHandler checks the signed window sentinel, not the slot.
+        if window == 255 {
+            self.cursor_revision = self.cursor_revision.wrapping_add(1);
+            self.cursor = stack;
+            return;
+        }
+        if let Some(w) = &mut self.window
+            && w.id == window
+            && let Ok(index) = usize::try_from(slot)
+            && index < w.slots.len()
+        {
+            self.slot_revisions[index] = self.slot_revisions[index].wrapping_add(1);
+            if crafting_grid(&w.slots, w.kind).is_some_and(|g| index > 0 && index <= g.len()) {
+                self.slot_revisions[0] = self.slot_revisions[0].wrapping_add(1);
+            }
+            w.slots[index] = stack;
+            if index == 0 {
+                w.server_crafting_grid = crafting_grid(&w.slots, w.kind).map(<[_]>::to_vec);
+                if window == 0 {
+                    self.player_server_crafting_grid = w.server_crafting_grid.clone();
+                }
+            }
+            if window == 0 {
+                self.slots[index] = stack;
+            }
+            refresh_crafting(w);
+            if window == 0 {
+                self.slots.copy_from_slice(&w.slots[..45]);
+            }
+            if index >= w.top_slots && index < w.top_slots + 36 {
+                let n = index - w.top_slots;
+                self.slots[n + 9] = stack;
+            }
+            return;
+        }
+        if window == 0
+            && let Ok(index) = usize::try_from(slot)
+            && let Some(entry) = self.slots.get_mut(index)
+        {
+            *entry = stack.filter(|s| s.count > 0 && s.id != 0);
+            if index >= 9
+                && let Some(w) = &mut self.window
+                && w.id != 0
+            {
+                let target = w.top_slots + index - 9;
+                if target < w.slots.len() {
+                    w.slots[target] = *entry;
+                    self.slot_revisions[target] = self.slot_revisions[target].wrapping_add(1);
+                }
+            }
+            if index == 0 {
+                self.player_server_crafting_grid = Some(self.slots[1..5].to_vec());
+            }
+        }
+    }
+
+    pub fn set_items(&mut self, window: u8, stacks: &[Option<ItemStack>]) {
+        if window == 0 {
+            self.hotbar_pickups.fill(None);
+        }
+        if let Some(w) = &mut self.window
+            && w.id == window
+        {
+            for revision in &mut self.slot_revisions {
+                *revision = revision.wrapping_add(1);
+            }
+            for (i, s) in w.slots.iter_mut().enumerate() {
+                *s = stacks.get(i).copied().flatten();
+            }
+            w.server_crafting_grid = crafting_grid(&w.slots, w.kind).map(<[_]>::to_vec);
+            if window == 0 {
+                self.slots.copy_from_slice(&w.slots[..45]);
+                self.player_server_crafting_grid = w.server_crafting_grid.clone();
+            } else {
+                for n in 0..36 {
+                    self.slots[n + 9] = stacks.get(w.top_slots + n).copied().flatten();
+                }
+            }
+            return;
+        }
+        if window != 0 {
+            return;
+        }
+        self.slots.fill(None);
+        for (slot, &stack) in stacks.iter().take(45).enumerate() {
+            self.slots[slot] = stack.filter(|s| s.count > 0 && s.id != 0);
+        }
+        self.player_server_crafting_grid = Some(self.slots[1..5].to_vec());
+        // Window 0 and the open container share the same InventoryPlayer.
+        if let Some(w) = &mut self.window {
+            for n in 0..36 {
+                w.slots[w.top_slots + n] = self.slots[n + 9];
+                self.slot_revisions[w.top_slots + n] =
+                    self.slot_revisions[w.top_slots + n].wrapping_add(1);
+            }
+        }
+    }
+
+    pub fn pickup_remaining(&self, hotbar_slot: usize, now: web_time::Instant) -> f32 {
+        self.hotbar_pickups
+            .get(hotbar_slot)
+            .copied()
+            .flatten()
+            .map_or(0., |started| {
+                (5. - now.saturating_duration_since(started).as_secs_f32() * 20.).max(0.)
+            })
+    }
+
+    pub fn select(&mut self, slot: u8) -> bool {
+        if slot >= 9 || slot == self.selected {
+            return false;
+        }
+        self.selected = slot;
+        true
+    }
+
+    pub fn scrolled_slot(&self, steps: i32) -> u8 {
+        (i32::from(self.selected) - steps.rem_euclid(9)).rem_euclid(9) as u8
+    }
+
+    pub fn armor(&self) -> u8 {
+        armor(&self.slots)
+    }
+
+    /// Item.maxDamage. Alpha 1.2.6's tools, swords and hoes last 32 << tier uses, diamond
+    /// tools and swords four times that, and its gold hoe ranks as stone.
+    pub fn max_damage(&self, id: u16) -> u16 {
+        let alpha = self.version.alpha_rules();
+        match id {
+            268..=271 | 283..=286 | 290 if alpha => 32,
+            272..=275 | 291 | 294 if alpha => 64,
+            256..=258 | 267 | 292 if alpha => 128,
+            293 if alpha => 256,
+            276..=279 if alpha => 1024,
+            _ => crate::registry::max_damage(id),
+        }
+    }
+}
+
+/// InventoryPlayer.getTotalArmorValue over window-0 slots: the armour's points, scaled by
+/// how much of its durability is left.
+/// The player's slots as the open window shows them: all of window 0, or a container's last 36.
+fn player_slots_from(slots: &mut [Option<ItemStack>; 45], w: &Window) {
+    if w.id == 0 {
+        slots.copy_from_slice(&w.slots[..45]);
+    } else {
+        for n in 0..36 {
+            slots[n + 9] = w.slots[w.top_slots + n];
+        }
+    }
+}
+pub fn armor(slots: &[Option<ItemStack>; 45]) -> u8 {
+    let (mut points, mut remaining, mut maximum) = (0_u32, 0_u32, 0_u32);
+    for stack in slots[5..9].iter().flatten() {
+        if !(298..=317).contains(&stack.id) {
+            continue;
+        }
+        let index = usize::from(stack.id - 298);
+        // ItemArmor: every material protects alike; only durability differs.
+        let durability = [33, 48, 45, 39][index % 4] * [1, 2, 4, 8, 2][index / 4];
+        points += [3, 8, 6, 3][index % 4];
+        maximum += durability;
+        remaining += durability.saturating_sub(u32::from(stack.damage));
+    }
+    (points.saturating_sub(1) * remaining)
+        .checked_div(maximum)
+        .map_or(0, |points| (points + 1).min(20) as u8)
+}
+
+fn armor_slot(id: u16) -> Option<usize> {
+    if id == 86 {
+        return Some(5);
+    }
+    (298..=317)
+        .contains(&id)
+        .then(|| 5 + usize::from(id - 298) % 4)
+}
+fn slot_limit(kind: u8, slot: usize, id: u16) -> u8 {
+    if kind == 4 && (5..9).contains(&slot) {
+        1
+    } else {
+        crate::registry::max_stack(id)
+    }
+}
+fn refresh_crafting(w: &mut Window) {
+    if let Some(grid) = crafting_grid(&w.slots, w.kind) {
+        if w.server_crafting_grid.as_deref() == Some(grid) {
+            return;
+        }
+        w.server_crafting_grid = None;
+    }
+    refresh_slots(&mut w.slots, w.kind, w.alpha);
+}
+fn crafting_grid(slots: &[Option<ItemStack>], kind: u8) -> Option<&[Option<ItemStack>]> {
+    match kind {
+        1 => Some(&slots[1..10]),
+        4 => Some(&slots[1..5]),
+        _ => None,
+    }
+}
+fn refresh_slots(slots: &mut [Option<ItemStack>], kind: u8, alpha: bool) {
+    let size = match kind {
+        1 => 3,
+        4 => 2,
+        _ => return,
+    };
+    let grid = &slots[1..=size * size];
+    slots[0] = if alpha {
+        crate::crafting::alpha_result(grid, size)
+    } else {
+        crate::crafting::result(grid, size)
+    };
+}
+fn consume_recipe(slots: &mut [Option<ItemStack>], kind: u8, alpha: bool) {
+    let count = if kind == 4 { 4 } else { 9 };
+    for slot in &mut slots[1..=count] {
+        if let Some(s) = slot {
+            if s.id == 335 {
+                *slot = Some(ItemStack {
+                    id: 325,
+                    count: 1,
+                    damage: 0,
+                });
+            } else {
+                s.count -= 1;
+                if s.count == 0 {
+                    *slot = None;
+                }
+            }
+        }
+    }
+    refresh_slots(slots, kind, alpha);
+}
+fn merge_into(slots: &mut [Option<ItemStack>], moving: &mut ItemStack, indices: Vec<usize>) {
+    for &i in &indices {
+        if let Some(s) = &mut slots[i]
+            && crate::item_names::same_kind(*s, *moving)
+        {
+            let n = moving
+                .count
+                .min(crate::registry::max_stack(s.id).saturating_sub(s.count));
+            s.count += n;
+            moving.count -= n;
+        }
+    }
+    for i in indices {
+        if moving.count == 0 {
+            break;
+        }
+        if slots[i].is_none() {
+            let n = moving.count.min(crate::registry::max_stack(moving.id));
+            slots[i] = Some(ItemStack {
+                count: n,
+                ..*moving
+            });
+            moving.count -= n;
+        }
+    }
+}
+fn slot_accepts(kind: u8, slot: usize, stack: Option<ItemStack>) -> bool {
+    if kind == 4 && (5..9).contains(&slot) {
+        return stack.is_none_or(|s| armor_slot(s.id) == Some(slot));
+    }
+    if matches!(kind, 1 | 4) && slot == 0 || kind == 2 && slot == 2 {
+        return false;
+    }
+    // Beta uses an unrestricted Slot for furnace input and fuel; only the
+    // output SlotFurnace rejects placement. The server decides what can burn.
+    true
+}
+
+#[cfg(test)]
+mod tests;

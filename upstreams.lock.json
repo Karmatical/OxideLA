@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "project": "Oxide Client",
+  "target_game": "Minecraft Beta 1.7.3",
+  "recorded_on": "2026-11-03",
+  "repositories": [
+    {
+      "name": "mc173",
+      "path": "upstream/mc173",
+      "url": "https://github.com/theorzr/mc173.git",
+      "commit": "16f39e762da2720881535c9dc29c19236e2b74d9",
+      "license": "Apache-2.0",
+      "role": "Beta 1.7.3 world simulation and server",
+      "initial_clone_shallow": false
+    },
+    {
+      "name": "horizon",
+      "path": "upstream/horizon",
+      "url": "https://github.com/horizon-rust/horizon.git",
+      "commit": "f94eb72853c6c9372444f2b68f4aaa4f37bf2e9e",
+      "license": "MIT",
+      "role": "Modern Rust client, renderer, input and parity testing reference",
+      "initial_clone_shallow": true
+    },
+    {
+      "name": "RetroMCP-Java",
+      "path": "upstream/RetroMCP-Java",
+      "url": "https://github.com/MCPHackers/RetroMCP-Java.git",
+      "commit": "9ece383d9bfe993d763d75b503e913f0dfbd8852",
+      "license": "MIT",
+      "role": "Tool source for inspecting the original Beta client and server",
+      "initial_clone_shallow": false
+    }
+  ]
+}

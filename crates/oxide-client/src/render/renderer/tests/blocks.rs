@@ -1,0 +1,943 @@
+//! Special blocks, particles and effects.
+
+use super::*;
+
+#[test]
+#[ignore = "GPU: verifies fire alpha cutouts and particle depth against translucent surfaces"]
+fn fire_cutouts_and_breaking_particle_depth() -> Result<()> {
+    use glam::{DVec3, Vec3};
+    let mut atlas = vanilla_test_atlas()?;
+    let size = atlas.pixels.width() / 16;
+    for y in 0..size {
+        for x in 0..size {
+            atlas.pixels.put_pixel(
+                15 * size + x,
+                size + y,
+                image::Rgba([255, 180, 0, if y < size / 2 { 0 } else { 255 }]),
+            );
+        }
+    }
+    let mut camera = Camera::new(&crate::terrain::Terrain::empty());
+    camera.look_at(Vec3::ZERO, Vec3::NEG_Z);
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (256, 256)))?;
+    let quad = |z: f32, radius: f32, mode: f32, tile: u32, tint: [f32; 3]| {
+        let mut mesh = Mesh::default();
+        crate::object_mesh::quad(
+            &mut mesh,
+            [
+                [-radius, -radius, z],
+                [radius, -radius, z],
+                [radius, radius, z],
+                [-radius, radius, z],
+            ]
+            .map(Vec3::from_array),
+            [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+            mode,
+            tile,
+            tint,
+            1.,
+        );
+        mesh
+    };
+    renderer.replace_relative_particles(&quad(-3., 1.5, 8., 0, [1., 0., 0.]), DVec3::ZERO);
+    renderer.update_camera(&camera);
+    let red = renderer.capture_image()?;
+    renderer.replace_relative_entities(&quad(-2., 1., 11., 31, [1.; 3]), DVec3::ZERO);
+    renderer.update_camera(&camera);
+    let fire = renderer.capture_image()?;
+    assert_eq!(
+        fire.get_pixel(128, 85),
+        red.get_pixel(128, 85),
+        "transparent fire hid particles behind it"
+    );
+    assert_ne!(
+        fire.get_pixel(128, 170),
+        red.get_pixel(128, 170),
+        "opaque fire failed to occlude"
+    );
+    renderer.replace_relative_entities(&Mesh::default(), DVec3::ZERO);
+    // A nearer particle must keep later translucent geometry behind it.
+    renderer.replace_relative_particles(&quad(-2., 1., 8., 0, [1., 0., 0.]), DVec3::ZERO);
+    renderer.update_camera(&camera);
+    let front = renderer.capture_image()?;
+    renderer.replace_chunk((0, 0), &quad(-3., 1.5, 40., 1, [0., 0., 1.]));
+    renderer.update_water(&camera);
+    renderer.update_camera(&camera);
+    let behind = renderer.capture_image()?;
+    assert_eq!(
+        behind.get_pixel(128, 128),
+        front.get_pixel(128, 128),
+        "translucent block behind a particle painted over it"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "GPU: lightning additive rendering and spawner pig/cage"]
+fn lightning_and_spawner_review() -> Result<()> {
+    use glam::{DVec3, IVec3};
+    let mut terrain = crate::terrain::Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 1, 0);
+        }
+    }
+    terrain.set_remote_block(IVec3::new(8, 1, 8), 52, 0);
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (640, 480),
+    ))?;
+    let mut camera = Camera::new(&terrain);
+    camera.set_remote(crate::protocol::Pose {
+        feet: DVec3::new(8.5, 1., 13.),
+        yaw: 180.,
+        pitch: 15.,
+    });
+    renderer.update_camera(&camera);
+    let baseline = renderer.capture_image()?;
+    let now = std::time::Instant::now();
+    let origin = camera.precise_position();
+    let mut mesh = Mesh::default();
+    crate::spawners::append(&mut mesh, &terrain, now, origin);
+    renderer.replace_relative_entities(&mesh, origin);
+    renderer.update_camera(&camera);
+    let pig = renderer.capture_image()?;
+    assert!(pig != baseline, "spawner pig was not rendered");
+    let strike = crate::lightning::Strike::new(DVec3::new(9., 1., 7.), 173, now);
+    let mut bolts = Mesh::default();
+    strike.append(&mut bolts, origin);
+    renderer.replace_lightning(&bolts);
+    renderer.update_camera(&camera);
+    let bolt = renderer.capture_image()?;
+    assert!(renderer.lightning_mesh.count > 0);
+    assert!(bolt != pig, "lightning invisible");
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/weather-spawner");
+    std::fs::create_dir_all(&dir)?;
+    pig.save(dir.join("spawner.png"))?;
+    bolt.save(dir.join("lightning.png"))?;
+    terrain.set_remote_block(IVec3::new(9, 1, 8), 51, 0);
+    for _ in 0..20 {
+        renderer.special_animation.advance();
+    }
+    renderer.water_texture_initialized = false;
+    renderer.update_water(&camera);
+    renderer.replace_chunk((0, 0), &Mesh::build(&terrain));
+    renderer.update_camera(&camera);
+    let fire = renderer.capture_image()?;
+    assert!(fire != bolt, "local lightning fire was not visible");
+    fire.save(dir.join("lightning-fire.png"))?;
+    let mut gui = crate::gui::Gui::new(false);
+    gui.screen = crate::gui::Screen::Sign;
+    gui.sign = Some(crate::gui::SignEdit {
+        pos: IVec3::ZERO,
+        lines: [
+            "Sign text".into(),
+            "Centered".into(),
+            "Ééü£".into(),
+            "Line four".into(),
+        ],
+        line: 1,
+    });
+    renderer.replace_ui(
+        &gui.build((640, 480), [0.; 2], &atlas.ui.glyph_widths, None),
+        true,
+    );
+    renderer
+        .capture_image()?
+        .save(dir.join("sign-editor.png"))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "GPU: checks crack coverage from eight directions on blocks and models"]
+fn breaking_models_render_from_all_angles() -> Result<()> {
+    use glam::{IVec3, Vec3};
+    let mut terrain = crate::terrain::Terrain::empty();
+    terrain.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 1, 0);
+        }
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (640, 480)))?;
+    let pos = IVec3::new(8, 1, 8);
+    let effects = crate::effects::Effects::new(None, None, false);
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/breaking-parity");
+    std::fs::create_dir_all(&dir)?;
+    for (id, meta) in [(54, 0), (85, 0), (69, 1), (63, 3), (68, 4)] {
+        terrain.set_remote_block(pos, id, meta);
+        terrain.set_remote_block(pos + IVec3::X, if id == 85 { 85 } else { 0 }, 0);
+        renderer.replace_chunk((0, 0), &Mesh::build(&terrain));
+        let hit = crate::targeting::BlockHit {
+            pos,
+            face: 1,
+            state: (id, meta),
+            bounds: crate::shapes::selection(pos, id, meta).unwrap(),
+            distance: 3.,
+        };
+        for angle in 0..8 {
+            let radians = angle as f32 * std::f32::consts::FRAC_PI_4 + 0.13;
+            let center = pos.as_vec3() + Vec3::splat(0.5);
+            let mut camera = Camera::new(&terrain);
+            camera.look_at(
+                center + Vec3::new(radians.sin() * 3., 1.4, radians.cos() * 3.),
+                center,
+            );
+            renderer.update_camera(&camera);
+            renderer.replace_effects(&Mesh::default());
+            let bare = renderer.capture_image()?;
+            renderer.replace_effects(&effects.build(
+                &terrain,
+                None,
+                Some((hit, 9)),
+                camera.forward(),
+            ));
+            let cracked = renderer.capture_image()?;
+            let changed = bare
+                .pixels()
+                .zip(cracked.pixels())
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                changed > 10,
+                "block {id}:{meta}, angle {angle}: only {changed} crack pixels"
+            );
+            if angle == 0 {
+                cracked.save(dir.join(format!("block-{id}.png")))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "GPU: requested vehicle/sign/instrument/TNT/block parity captures"]
+fn requested_feature_parity_captures() -> Result<()> {
+    use crate::{
+        block,
+        first_person::FirstPerson,
+        hud::Hud,
+        inventory::{Inventory, ItemStack},
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    let atlas = Atlas::load(None, false)?;
+    let mut t = Terrain::empty();
+    t.chunks.insert((0, 0), crate::chunk::Chunk::new());
+    for x in 0..16 {
+        for z in 0..16 {
+            t.set_remote_block(IVec3::new(x, 0, z), 1, 0);
+        }
+    }
+    for (x, z, id, meta) in [
+        (5, 6, 54, 0),
+        (6, 6, 54, 0),
+        (8, 6, 88, 0),
+        (10, 6, 18, 0),
+        (5, 8, 31, 1),
+        (8, 8, 34, 5),
+    ] {
+        t.set_remote_block(IVec3::new(x, 1, z), id, meta);
+    }
+    let mut camera = Camera::new(&t);
+    camera.look_at(Vec3::new(13., 7., 14.), Vec3::new(7., 1., 7.));
+    let mut r = pollster::block_on(Renderer::new(None, &Mesh::build(&t), &atlas, (960, 720)))?;
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/requested-parity");
+    std::fs::create_dir_all(&dir)?;
+    r.snapshot(&camera, &dir.join("blocks.png"))?;
+    let mut inv = Inventory::default();
+    for id in [69, 76, 85, 345, 347] {
+        inv.slots[36] = Some(ItemStack {
+            id,
+            count: 1,
+            damage: 0,
+        });
+        let mut hand = FirstPerson::default();
+        for _ in 0..20 {
+            hand.advance(0.05, camera.position, false, inv.held());
+            r.update_instruments(0.05, camera.precise_position(), 0., IVec3::ZERO, 6000, 0);
+        }
+        r.update_overlay(
+            &Hud::new(20),
+            &inv,
+            &hand,
+            &atlas.ui.glyph_widths,
+            None,
+            true,
+        );
+        r.snapshot(&camera, &dir.join(format!("held-{id}.png")))?;
+    }
+    let mut gui = crate::gui::Gui::new(false);
+    gui.screen = crate::gui::Screen::Sign;
+    gui.sign = Some(crate::gui::SignEdit {
+        pos: IVec3::ZERO,
+        lines: [
+            "Writable signs".into(),
+            "Beta 1.7.3".into(),
+            "123456789012345".into(),
+            "Done".into(),
+        ],
+        line: 2,
+    });
+    r.replace_ui(
+        &gui.build((960, 720), [0.; 2], &atlas.ui.glyph_widths, None),
+        true,
+    );
+    r.snapshot(&camera, &dir.join("sign-editor.png"))?;
+    r.replace_ui(&Mesh::default(), false);
+    r.update_overlay(
+        &Hud::new(20),
+        &inv,
+        &FirstPerson::default(),
+        &atlas.ui.glyph_widths,
+        None,
+        false,
+    );
+    let mut effects = crate::ambient_particles::Ambient::default();
+    effects.explosion(
+        DVec3::new(7., 2., 7.),
+        4.,
+        &[
+            IVec3::new(6, 1, 6),
+            IVec3::new(7, 1, 6),
+            IVec3::new(8, 1, 6),
+        ],
+        0,
+    );
+    effects.advance(0.05, &t, camera.precise_position());
+    r.replace_relative_particles(
+        &effects.build(&t, camera.precise_position(), camera.forward()),
+        camera.precise_position(),
+    );
+    r.snapshot(&camera, &dir.join("explosion.png"))?;
+    assert!(r.capture_image()?.pixels().any(|p| p.0[0] != p.0[1]));
+    let now = std::time::Instant::now();
+    let mut entities = crate::entities::Entities::default();
+    entities.apply(
+        crate::entities::Update::Spawn {
+            id: 10,
+            kind: crate::entities::Kind::Object { kind: 50 },
+            position: DVec3::new(7., 2., 7.),
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )?;
+    for millis in [0, 250, 3750] {
+        let mut mesh = Mesh::default();
+        crate::object_mesh::append_entity(
+            &mut mesh,
+            &entities.tracked[&10],
+            now + Duration::from_millis(millis),
+            Some(&t),
+            DVec3::ZERO,
+            camera.forward(),
+        );
+        r.replace_entities(&mesh);
+        r.snapshot(&camera, &dir.join(format!("tnt-{millis}.png")))?;
+    }
+    let _ = block::TNT;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires GPU and local vanilla assets; saves special blocks, objects and particles"]
+fn fire_portals_and_particles_review() -> Result<()> {
+    use crate::{
+        ambient_particles::Ambient,
+        chunk::Chunk,
+        entities::{Entities, Kind, Metadata, Update},
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    let mut terrain = Terrain::empty();
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            let mut c = Chunk::new();
+            Arc::make_mut(&mut c).sky_light.inner.fill(255);
+            terrain.chunks.insert((cx, cz), c);
+        }
+    }
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 63, z), 1, 0);
+        }
+    }
+    for (i, meta) in [1, 2, 3, 4, 5].into_iter().enumerate() {
+        terrain.set_remote_block(IVec3::new(3 + i as i32, 64, 10), 50, meta);
+    }
+    for (pos, id, meta) in [
+        ((3, 64, 6), 85, 0),
+        ((4, 64, 6), 85, 0),
+        ((5, 64, 6), 85, 0),
+        ((4, 64, 7), 85, 0),
+        ((3, 64, 3), 51, 0),
+        ((5, 64, 3), 53, 0),
+        ((7, 64, 3), 94, 8),
+        ((9, 64, 3), 76, 5),
+        ((10, 64, 10), 63, 0),
+        ((12, 64, 10), 68, 3),
+        ((12, 64, 9), 5, 0),
+        ((6, 64, 1), 66, 1),
+        ((7, 64, 1), 66, 1),
+        ((8, 64, 1), 66, 1),
+    ] {
+        terrain.set_remote_block(IVec3::new(pos.0, pos.1, pos.2), id, meta);
+    }
+    for z in 4..=6 {
+        for y in 64..=66 {
+            terrain.set_remote_block(IVec3::new(13, y, z), 90, 0);
+        }
+    }
+    terrain.update_sign(
+        IVec3::new(10, 64, 10),
+        [
+            "Rust173".into(),
+            "Signs work".into(),
+            "RetroMCP".into(),
+            "Beta 1.7.3".into(),
+        ],
+    );
+    terrain.update_sign(
+        IVec3::new(12, 64, 10),
+        [
+            "Wall sign".into(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ],
+    );
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(20., 72., 25.), Vec3::new(8., 65., 7.));
+    let origin = camera.precise_position();
+    let now = std::time::Instant::now();
+    let mut entities = Entities::default();
+    for (i, (kind, pos)) in [
+        (Kind::Object { kind: 1 }, DVec3::new(4., 64.35, 13.)),
+        (Kind::Object { kind: 11 }, DVec3::new(7.5, 64.3, 1.5)),
+        (
+            Kind::Item {
+                id: 344,
+                damage: 0,
+                count: 21,
+            },
+            DVec3::new(8., 64.3, 12.),
+        ),
+        (
+            Kind::Painting {
+                title: "Match".into(),
+                direction: 2,
+                width: 32,
+                height: 32,
+            },
+            DVec3::new(10., 65.5, 1.),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        entities.apply(
+            Update::Spawn {
+                id: i as i32,
+                kind,
+                position: pos,
+                yaw: std::f32::consts::PI,
+                pitch: 0.,
+                metadata: Metadata::new(),
+            },
+            now,
+        )?;
+    }
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::build(&terrain),
+        &atlas,
+        (1100, 750),
+    ))?;
+    renderer.set_environment(&terrain, 6000, 0., camera.position);
+    renderer.update_camera(&camera);
+    let objects = crate::entity_mesh::build_world_view(
+        &entities,
+        now,
+        0.,
+        Some(&terrain),
+        origin,
+        camera.forward(),
+    );
+    renderer.update_sign_text(&terrain, &camera, &atlas.ui.glyph_widths);
+    renderer.replace_relative_entities(&objects, origin);
+    renderer.update_camera(&camera);
+    let mut particles = Ambient::default();
+    for _ in 0..80 {
+        particles.advance(0.05, &terrain, DVec3::new(8., 65., 8.));
+    }
+    let particle_mesh = particles.build(&terrain, origin, camera.forward());
+    assert!(!particle_mesh.indices.is_empty());
+    renderer.update_water(&camera);
+    renderer.water_last_tick = std::time::Instant::now() + Duration::from_secs(600);
+    let before = renderer.capture_image()?;
+    renderer.replace_relative_particles(&particle_mesh, origin);
+    let after = renderer.capture_image()?;
+    assert!(before != after, "particles did not reach the GPU");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/screenshots/special-rendering");
+    std::fs::create_dir_all(&dir)?;
+    after.save(dir.join("overview.png"))?;
+    camera.look_at(Vec3::new(6., 66.5, 14.5), Vec3::new(6., 64.8, 9.));
+    renderer.update_camera(&camera);
+    renderer
+        .capture_image()?
+        .save(dir.join("torches-signs.png"))?;
+    camera.look_at(Vec3::new(17., 66.5, 9.), Vec3::new(12., 65., 5.));
+    renderer.update_camera(&camera);
+    renderer
+        .capture_image()?
+        .save(dir.join("fire-portal-frame-0.png"))?;
+    for _ in 0..6 {
+        renderer.special_animation.advance();
+    }
+    renderer.water_texture_initialized = false;
+    let animated = renderer.capture_image()?;
+    animated.save(dir.join("fire-portal-frame-6.png"))?;
+    renderer.replace_relative_particles(&Mesh::default(), origin);
+    assert!(
+        renderer.capture_image()? != animated,
+        "particle mesh did not clear"
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "GPU: verifies textured Beta block-fragment particles"]
+fn beta_block_fragments_render() -> Result<()> {
+    use crate::{ambient_particles::Ambient, targeting::BlockHit, terrain::Terrain};
+    use glam::{IVec3, Vec3};
+    let mut terrain = Terrain::empty();
+    let mut chunk = crate::chunk::Chunk::new();
+    Arc::make_mut(&mut chunk).sky_light.inner.fill(255);
+    terrain.chunks.insert((0, 0), chunk);
+    let mut particles = Ambient::default();
+    for (i, (id, meta)) in [(1, 0), (2, 0), (20, 0), (35, 14), (17, 0), (18, 1)]
+        .into_iter()
+        .enumerate()
+    {
+        let pos = IVec3::new(2 + i as i32 * 2, 4, 8);
+        particles.block_debris(
+            BlockHit {
+                pos,
+                state: (id, meta),
+                face: 1,
+                bounds: crate::shapes::selection(pos, id, meta).unwrap(),
+                distance: 0.,
+            },
+            true,
+            &terrain,
+        );
+    }
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(10., 8., 18.), Vec3::new(7.5, 4.5, 8.5));
+    let origin = camera.precise_position();
+    particles.advance(0.1, &terrain, origin);
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (960, 600)))?;
+    renderer.update_camera(&camera);
+    let empty = renderer.capture_image()?;
+    let mesh = particles.build(&terrain, origin, camera.forward());
+    assert_eq!(mesh.vertices.len(), 384 * 4);
+    assert!(mesh.vertices.iter().all(|v| v.mode == 19.));
+    renderer.replace_relative_particles(&mesh, origin);
+    renderer.update_camera(&camera);
+    let frame = renderer.capture_image()?;
+    assert!(
+        frame
+            .pixels()
+            .zip(empty.pixels())
+            .filter(|(a, b)| a != b)
+            .count()
+            > 500
+    );
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/block-particles");
+    std::fs::create_dir_all(&dir)?;
+    frame.save(dir.join("stone-grass-glass-red-wool-log-pine.png"))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "GPU: validates water-entry particles, burning entities and pickup animations"]
+fn water_fire_and_pickup_effects_render() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Update},
+        inventory::{Inventory, ItemStack},
+        terrain::Terrain,
+    };
+    use glam::{DVec3, Vec3};
+    use std::time::Instant;
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/visual-effects");
+    std::fs::create_dir_all(&dir)?;
+    let atlas = vanilla_test_atlas()?;
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (800, 600)))?;
+    // Initialize the animated fire atlas before any effect capture.
+    for _ in 0..20 {
+        renderer.special_animation.advance();
+    }
+    let mut camera = Camera::new(&Terrain::empty());
+    camera.look_at(Vec3::new(12., 4., 15.), Vec3::new(8., 2., 8.));
+    renderer.update_water(&camera);
+    renderer.update_camera(&camera);
+    let origin = camera.precise_position();
+    let now = Instant::now();
+    let mut entities = Entities::default();
+    for (id, kind, x) in [
+        (1, Kind::Mob(92), 7.),
+        (2, Kind::Player("Burning".into()), 9.),
+    ] {
+        entities.apply(
+            Update::Spawn {
+                id,
+                kind,
+                position: DVec3::new(x, 1., 8.),
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )?;
+    }
+    renderer.replace_relative_entities(
+        &crate::entity_mesh::build_world_view(&entities, now, 0., None, origin, camera.forward()),
+        origin,
+    );
+    renderer.update_camera(&camera);
+    let base = renderer.capture_image()?;
+    base.save(dir.join("entities-unlit.png"))?;
+    for id in [1, 2] {
+        entities.apply(
+            Update::Metadata {
+                id,
+                values: [(0, 1)].into(),
+            },
+            now,
+        )?;
+    }
+    let burning =
+        crate::entity_mesh::build_world_view(&entities, now, 0., None, origin, camera.forward());
+    assert!(
+        burning
+            .vertices
+            .iter()
+            .any(|v| v.mode == 11. && v.atlas_tile() == 31)
+    );
+    renderer.replace_relative_entities(&burning, origin);
+    renderer.update_camera(&camera);
+    let fire = renderer.capture_image()?;
+    assert_ne!(base, fire);
+    fire.save(dir.join("entities-burning.png"))?;
+
+    renderer.replace_relative_entities(&Mesh::default(), origin);
+    let mut terrain = Terrain::empty();
+    let mut chunk = crate::chunk::Chunk::new();
+    Arc::make_mut(&mut chunk).sky_light.inner.fill(255);
+    terrain.chunks.insert((0, 0), chunk);
+    for y in 0..4 {
+        for x in 0..16 {
+            for z in 0..16 {
+                terrain.set_remote_block(glam::IVec3::new(x, y, z), 9, 0);
+            }
+        }
+    }
+    let mut ambient = crate::ambient_particles::Ambient::default();
+    ambient.water_entry(
+        crate::visual_effects::WaterEntry {
+            position: DVec3::new(8.5, 1.5, 8.5),
+            velocity: DVec3::new(0.1, -0.4, 0.),
+            width: 0.6,
+        },
+        0,
+    );
+    let particles = ambient.build(&terrain, origin, camera.forward());
+    assert_eq!(particles.vertices.len(), 26 * 4);
+    renderer.update_camera(&camera);
+    let empty = renderer.capture_image()?;
+    renderer.replace_relative_particles(&particles, origin);
+    renderer.update_camera(&camera);
+    let burst = renderer.capture_image()?;
+    assert_ne!(burst, empty);
+    burst.save(dir.join("water-entry-bubbles-splashes.png"))?;
+    renderer.replace_relative_particles(&Mesh::default(), origin);
+
+    entities.clear();
+    entities.own_id = Some(99);
+    entities.own_feet = DVec3::new(9., 1., 8.);
+    entities.apply(
+        Update::Spawn {
+            id: 12,
+            kind: Kind::Item {
+                id: 264,
+                damage: 0,
+                count: 3,
+            },
+            position: DVec3::new(6., 1.5, 8.),
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )?;
+    entities.collect(12, 99, now);
+    let mut previous = None;
+    for ms in [0, 50, 100, 150] {
+        let at = now + Duration::from_millis(ms);
+        let mesh =
+            crate::entity_mesh::build_world_view(&entities, at, 0., None, origin, camera.forward());
+        assert_eq!(mesh.vertices.is_empty(), ms == 150);
+        renderer.replace_relative_entities(&mesh, origin);
+        renderer.update_camera(&camera);
+        let image = renderer.capture_image()?;
+        if let Some(prev) = previous {
+            assert_ne!(image, prev);
+        }
+        image.save(dir.join(format!("pickup-flight-{ms}.png")))?;
+        previous = Some(image);
+    }
+
+    let mut inventory = Inventory::default();
+    let mut slots = [None; 45];
+    slots[36] = Some(ItemStack {
+        id: 264,
+        count: 1,
+        damage: 0,
+    });
+    inventory.set_items(0, &slots);
+    let mut hud = crate::hud::Hud::new(20);
+    let hand = crate::first_person::FirstPerson::default();
+    renderer.update_overlay(&hud, &inventory, &hand, &atlas.ui.glyph_widths, None, true);
+    renderer.update_camera(&camera);
+    let normal = renderer.capture_image()?;
+    normal.save(dir.join("hud-before-pickup.png"))?;
+    inventory.set_slot(
+        0,
+        36,
+        Some(ItemStack {
+            id: 264,
+            count: 2,
+            damage: 0,
+        }),
+    );
+    renderer.update_overlay(&hud, &inventory, &hand, &atlas.ui.glyph_widths, None, true);
+    renderer.update_camera(&camera);
+    let pop = renderer.capture_image()?;
+    assert_ne!(normal, pop);
+    pop.save(dir.join("hud-pickup-pop.png"))?;
+    hud.on_fire = true;
+    renderer.update_overlay(&hud, &inventory, &hand, &atlas.ui.glyph_widths, None, true);
+    renderer.update_camera(&camera);
+    let overlay = renderer.capture_image()?;
+    assert_ne!(pop, overlay);
+    overlay.save(dir.join("first-person-fire.png"))?;
+    inventory.open_player();
+    renderer.update_overlay(&hud, &inventory, &hand, &atlas.ui.glyph_widths, None, true);
+    renderer.update_camera(&camera);
+    renderer
+        .capture_image()?
+        .save(dir.join("inventory-burning-player.png"))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "GPU: validates still/flowing lava animation and vanilla furnace progress sprites"]
+fn lava_and_furnace_render() -> Result<()> {
+    use crate::{
+        inventory::{Inventory, ItemStack},
+        terrain::Terrain,
+    };
+    use glam::{IVec3, Vec3};
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/lava-furnace");
+    std::fs::create_dir_all(&dir)?;
+    let atlas = vanilla_test_atlas()?;
+    let mut terrain = Terrain::empty();
+    let mut chunk = crate::chunk::Chunk::new();
+    Arc::make_mut(&mut chunk).sky_light.inner.fill(255);
+    terrain.chunks.insert((0, 0), chunk);
+    for x in 3..13 {
+        for z in 3..12 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 1, 0);
+        }
+    }
+    for x in 4..7 {
+        for z in 4..7 {
+            terrain.set_remote_block(IVec3::new(x, 1, z), 11, 0);
+        }
+    }
+    for x in 8..12 {
+        for z in 7..10 {
+            terrain.set_remote_block(IVec3::new(x, 1, z), 10, ((x - 8) * 2) as u8);
+        }
+    }
+    let mesh = Mesh::build(&terrain);
+    assert!(
+        mesh.vertices
+            .iter()
+            .any(|v| v.mode == 37. && v.atlas_tile() == 238)
+    );
+    let mut renderer = pollster::block_on(Renderer::new(None, &mesh, &atlas, (800, 600)))?;
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(16., 10., 18.), Vec3::new(7.5, 0.8, 7.));
+    renderer.update_water(&camera);
+    renderer.update_camera(&camera);
+    let initial = renderer.capture_image()?;
+    initial.save(dir.join("lava-frame-0.png"))?;
+    for _ in 0..6 {
+        renderer.lava_animation.advance();
+    }
+    renderer.water_texture_initialized = false;
+    renderer.update_water(&camera);
+    renderer.update_camera(&camera);
+    let animated = renderer.capture_image()?;
+    assert_ne!(initial, animated);
+    animated.save(dir.join("lava-frame-6.png"))?;
+
+    renderer.replace_entities(&Mesh::default());
+    // Separate empty-world renderer makes GUI regression images easy to inspect.
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (800, 600)))?;
+    let mut inv = Inventory::default();
+    inv.open(1, 2, "Server title ignored by vanilla".into(), 3);
+    for (slot, id, count) in [(0, 15, 4), (1, 263, 16), (2, 265, 3)] {
+        inv.set_slot(
+            1,
+            slot,
+            Some(ItemStack {
+                id,
+                count,
+                damage: 0,
+            }),
+        );
+    }
+    let mut hud = crate::hud::Hud::new(20);
+    hud.third_person = true;
+    let hand = crate::first_person::FirstPerson::default();
+    let mut last = None;
+    for (name, progress) in [
+        ("idle", [0, 0, 0]),
+        ("half", [100, 800, 1600]),
+        ("nearly-done", [199, 1, 0]),
+    ] {
+        inv.window.as_mut().unwrap().progress = progress;
+        renderer.update_overlay(&hud, &inv, &hand, &atlas.ui.glyph_widths, None, true);
+        renderer.update_camera(&camera);
+        let frame = renderer.capture_image()?;
+        if let Some(previous) = last {
+            assert_ne!(previous, frame);
+        }
+        frame.save(dir.join(format!("furnace-{name}.png")))?;
+        last = Some(frame);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "GPU: verifies item/sand motion and moving piston meshes reach the final frame"]
+fn drops_and_piston_motion_render() -> Result<()> {
+    use crate::{
+        entities::{Entities, Kind, Update},
+        terrain::Terrain,
+    };
+    use glam::{DVec3, IVec3, Vec3};
+    let mut terrain = Terrain::empty();
+    let mut chunk = crate::chunk::Chunk::new();
+    Arc::make_mut(&mut chunk).sky_light.inner.fill(255);
+    terrain.chunks.insert((0, 0), chunk);
+    for x in 0..16 {
+        for z in 0..16 {
+            terrain.set_remote_block(IVec3::new(x, 0, z), 1, 0);
+        }
+    }
+    let start = std::time::Instant::now();
+    let mut dirty = crate::terrain::Dirty::default();
+    terrain.set_remote_block(IVec3::new(5, 1, 8), 29, 5);
+    terrain.set_remote_block(IVec3::new(6, 1, 8), 35, 14);
+    crate::pistons::event(&mut terrain, IVec3::new(5, 1, 8), 0, 5, start, &mut dirty);
+    let mut entities = Entities::default();
+    for (id, kind, x) in [
+        (
+            1,
+            Kind::Item {
+                id: 1,
+                damage: 0,
+                count: 21,
+            },
+            6.,
+        ),
+        (
+            2,
+            Kind::Item {
+                id: 264,
+                damage: 0,
+                count: 4,
+            },
+            8.,
+        ),
+        (3, Kind::Object { kind: 70 }, 10.),
+    ] {
+        entities.apply(
+            Update::MovingSpawn {
+                spawn: Box::new(Update::Spawn {
+                    id,
+                    kind,
+                    position: DVec3::new(x, 3., 8.),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Default::default(),
+                }),
+                velocity: DVec3::new(0.1, 0.2, 0.),
+            },
+            start,
+        )?;
+    }
+    let atlas = Atlas::load(None, false)?;
+    let mut renderer =
+        pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, (640, 480)))?;
+    let mut camera = Camera::new(&terrain);
+    camera.look_at(Vec3::new(13., 7., 17.), Vec3::new(8., 2., 8.));
+    let origin = camera.precise_position();
+    renderer.update_camera(&camera);
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/screenshots/drop-simulation");
+    std::fs::create_dir_all(&dir)?;
+    let mut previous = None;
+    for ms in [0, 75, 125, 175, 250] {
+        let now = start + Duration::from_millis(ms);
+        entities.advance(now, &terrain);
+        crate::pistons::advance(&mut terrain, now, &mut dirty);
+        renderer.replace_chunk((0, 0), &Mesh::build_chunk(&terrain, (0, 0)));
+        let mut mesh = crate::entity_mesh::build_world(&entities, now, 0., Some(&terrain), origin);
+        crate::pistons::append(&mut mesh, &terrain, now, origin);
+        renderer.replace_relative_entities(&mesh, origin);
+        renderer.update_camera(&camera);
+        let frame = renderer.capture_image()?;
+        if let Some(previous) = previous {
+            assert!(
+                frame != previous,
+                "animation did not change the GPU frame at {ms}ms"
+            );
+        }
+        frame.save(dir.join(format!("frame-{ms:03}.png")))?;
+        previous = Some(frame);
+    }
+    Ok(())
+}

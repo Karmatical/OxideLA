@@ -1,0 +1,342 @@
+//! RenderBlocks geometry captured from the original client, independent of picking/collision.
+use crate::{
+    mesh::{Mesh, Vertex},
+    terrain::Terrain,
+};
+use glam::{IVec3, Vec3};
+use std::sync::OnceLock;
+
+type CapturedVertex = (f32, f32, f32, f32, f32, i32);
+struct Capture {
+    entries: Vec<[usize; 4]>,
+    shapes: Vec<Vec<[CapturedVertex; 4]>>,
+}
+struct Models {
+    lookup: Vec<Vec<usize>>,
+    shapes: Vec<Mesh>,
+    properties: [Properties; 256],
+}
+#[derive(Clone, Copy, Default)]
+struct Properties {
+    render_type: i8,
+    normal: bool,
+    power: bool,
+    flammable: bool,
+}
+pub fn item_in_3d(id: u8) -> bool {
+    matches!(
+        models().properties[usize::from(id)].render_type,
+        0 | 10 | 11 | 13 | 16
+    )
+}
+pub fn normal_render(id: u8) -> bool {
+    models().properties[usize::from(id)].normal
+}
+fn variants(id: u8) -> usize {
+    match id {
+        85 => 16,
+        55 => 256,
+        51 => 64,
+        90 => 2,
+        _ => 1,
+    }
+}
+fn models() -> &'static Models {
+    static MODELS: OnceLock<Models> = OnceLock::new();
+    MODELS.get_or_init(|| {
+        let mut raw: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../data/vanilla-block-models.json"))
+                .expect("checked-in RenderBlocks capture");
+        let data = Capture {
+            entries: serde_json::from_value(raw["entries"].take()).unwrap(),
+            shapes: serde_json::from_value(raw["shapes"].take()).unwrap(),
+        };
+        let mut properties = [Properties::default(); 256];
+        let props: Vec<(u8, i8, bool, bool, bool)> =
+            serde_json::from_value(raw["properties"].take()).unwrap();
+        for (id, render_type, normal, power, flammable) in props {
+            properties[usize::from(id)] = Properties {
+                render_type,
+                normal,
+                power,
+                flammable,
+            };
+        }
+        let mut lookup = vec![Vec::new(); 256];
+        for [id, meta, mask, shape] in data.entries {
+            let count = variants(id as u8);
+            lookup[id].resize(16 * count, 0);
+            lookup[id][meta * count + mask] = shape;
+        }
+        let shapes = data
+            .shapes
+            .into_iter()
+            .map(|quads| {
+                let mut mesh = Mesh::default();
+                for quad in quads {
+                    let base = mesh.vertices.len() as u32;
+                    for (x, y, z, u, v, rgba) in quad {
+                        // Capture is canonical little-endian RGBA, not a host-native colour.
+                        let color = (rgba as u32).to_le_bytes();
+                        mesh.vertices.push(Vertex {
+                            #[cfg(debug_assertions)]
+                            prism: Default::default(),
+                            position_low: [0.; 3],
+                            position: [x, y, z],
+                            uv: [u, v],
+                            tint: std::array::from_fn(|i| f32::from(color[i]) / 255.),
+                            shade: 1.,
+                            mode: 16.,
+                            tile: 0,
+                        });
+                    }
+                    mesh.indices
+                        .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                }
+                mesh
+            })
+            .collect();
+        Models {
+            lookup,
+            shapes,
+            properties,
+        }
+    })
+}
+const SIDES: [IVec3; 4] = [IVec3::NEG_X, IVec3::X, IVec3::NEG_Z, IVec3::Z];
+fn normal_cube(terrain: &Terrain, pos: IVec3) -> bool {
+    let id = terrain.block(pos);
+    crate::registry::block(id).is_some_and(|b| normal_render(id) && b.solid)
+}
+fn wire_connects(terrain: &Terrain, pos: IVec3, side: i32) -> bool {
+    let (id, meta) = terrain.block_state(pos);
+    if models().properties[usize::from(id)].power {
+        return true;
+    }
+    match id {
+        28 | 55 | 69 | 70 | 72 | 75 | 76 | 77 => true,
+        93 | 94 => side == [2, 3, 0, 1][usize::from(meta & 3)],
+        _ => false,
+    }
+}
+fn flammable(id: u8) -> bool {
+    models().properties[usize::from(id)].flammable
+}
+pub(crate) fn variant(terrain: &Terrain, pos: IVec3, id: u8) -> usize {
+    let mut mask = 0;
+    match id {
+        85 => {
+            for (i, side) in SIDES.iter().enumerate() {
+                // Beta fences connect only to fences, not solid walls (a later feature).
+                if terrain.block(pos + side) == 85 {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        55 => {
+            for (i, side) in SIDES.iter().enumerate() {
+                let p = pos + side;
+                let up = !normal_cube(terrain, pos + IVec3::Y)
+                    && normal_cube(terrain, p)
+                    && terrain.block(p + IVec3::Y) == 55;
+                let connects = wire_connects(terrain, p, [1, 3, 2, 0][i])
+                    || (!normal_cube(terrain, p) && wire_connects(terrain, p - IVec3::Y, -1))
+                    || (!normal_cube(terrain, pos + IVec3::Y)
+                        && normal_cube(terrain, p)
+                        && wire_connects(terrain, p + IVec3::Y, -1));
+                mask |= (if up {
+                    2
+                } else if connects {
+                    1
+                } else {
+                    0
+                }) << (i * 2);
+            }
+        }
+        51 => {
+            for (i, side) in SIDES
+                .into_iter()
+                .chain([IVec3::NEG_Y, IVec3::Y])
+                .enumerate()
+            {
+                if flammable(terrain.block(pos + side))
+                    || (i == 4 && normal_cube(terrain, pos + side))
+                {
+                    mask |= 1 << i;
+                }
+            }
+        }
+        90 => {
+            mask = usize::from(
+                terrain.block(pos + IVec3::X) == 90 || terrain.block(pos - IVec3::X) == 90,
+            )
+        }
+        _ => {}
+    }
+    mask
+}
+pub(crate) fn shape(id: u8, meta: u8, variant: usize) -> Option<&'static Mesh> {
+    let models = models();
+    let index =
+        models.lookup[usize::from(id)].get(usize::from(meta & 15) * variants(id) + variant)?;
+    Some(&models.shapes[*index])
+}
+pub fn inventory_shape(id: u8, meta: u8) -> Option<&'static Mesh> {
+    if inventory_bounds(id).is_some() {
+        static ITEMS: OnceLock<Vec<Mesh>> = OnceLock::new();
+        let index = [53, 67, 77, 78].iter().position(|&i| i == id).unwrap();
+        return Some(
+            &ITEMS.get_or_init(|| {
+                [53, 67, 77, 78]
+                    .into_iter()
+                    .map(|id| {
+                        let mut mesh = Mesh::default();
+                        for bounds in inventory_bounds(id).unwrap() {
+                            let min = Vec3::from_slice(&bounds[..3]);
+                            let max = Vec3::from_slice(&bounds[3..]);
+                            for face in &crate::mesh::FACES {
+                                let (tile, tint, mode) = crate::mesh::material(id, 0, face);
+                                let base = mesh.vertices.len() as u32;
+                                for corner in face.corners {
+                                    let p = min + Vec3::from_array(corner) * (max - min);
+                                    mesh.vertices.push(Vertex {
+                                        #[cfg(debug_assertions)]
+                                        prism: Default::default(),
+                                        position_low: [0.; 3],
+                                        position: p.to_array(),
+                                        uv: crate::mesh::face_uv(face.normal, p),
+                                        tint,
+                                        shade: face.shade,
+                                        mode,
+                                        tile: u32::from(tile),
+                                    });
+                                }
+                                mesh.indices.extend([
+                                    base,
+                                    base + 1,
+                                    base + 2,
+                                    base,
+                                    base + 2,
+                                    base + 3,
+                                ]);
+                            }
+                        }
+                        mesh
+                    })
+                    .collect()
+            })[index],
+        );
+    }
+    if id != 85 {
+        return shape(id, meta, 0);
+    }
+    static FENCE: OnceLock<Mesh> = OnceLock::new();
+    Some(FENCE.get_or_init(|| {
+        let mut mesh = Mesh::default();
+        for (min, max) in [
+            ([0.375, 0., 0.], [0.625, 1., 0.25]),
+            ([0.375, 0., 0.75], [0.625, 1., 1.]),
+            ([0.4375, 0.8125, -0.125], [0.5625, 0.9375, 1.125]),
+            ([0.4375, 0.3125, -0.125], [0.5625, 0.4375, 1.125]),
+        ] {
+            let min = Vec3::from_array(min);
+            let max = Vec3::from_array(max);
+            for face in &crate::mesh::FACES {
+                let base = mesh.vertices.len() as u32;
+                for corner in face.corners {
+                    let p = min + Vec3::from_array(corner) * (max - min);
+                    mesh.vertices.push(Vertex {
+                        #[cfg(debug_assertions)]
+                        prism: Default::default(),
+                        position_low: [0.; 3],
+                        position: p.to_array(),
+                        uv: crate::mesh::face_uv(face.normal, p),
+                        tint: [1.; 3],
+                        shade: face.shade,
+                        mode: 0.,
+                        tile: 4,
+                    });
+                }
+                mesh.indices
+                    .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        }
+        mesh
+    }))
+}
+
+/// RenderBlocks.renderBlockOnInventory and BlockButton's item bounds.
+/// These are independent of placement metadata and world neighbour state.
+pub fn inventory_bounds(id: u8) -> Option<&'static [[f32; 6]]> {
+    match id {
+        53 | 67 => Some(&[[0., 0., 0., 1., 1., 0.5], [0., 0., 0.5, 1., 0.5, 1.]]),
+        77 => Some(&[[0.3125, 0.375, 0.375, 0.6875, 0.625, 0.625]]),
+        78 => Some(&[[0., 0., 0., 1., 0.125, 1.]]),
+        _ => None,
+    }
+}
+
+pub fn append(mesh: &mut Mesh, terrain: &Terrain, pos: IVec3, id: u8, meta: u8) -> bool {
+    let meta = if id == 51 {
+        (((pos.x + pos.y + pos.z) & 1) | (((pos.x / 2 + pos.y / 2 + pos.z / 2) & 1) << 1)) as u8
+    } else {
+        meta
+    };
+    let Some(shape) = shape(id, meta, variant(terrain, pos, id)) else {
+        return false;
+    };
+    for quad in shape.vertices.as_chunks::<4>().0 {
+        let p = quad.map(|v| Vec3::from_array(v.position));
+        let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
+        if id == 90 {
+            let across_x = variant(terrain, pos, id) == 0;
+            if (if across_x {
+                normal.x.abs()
+            } else {
+                normal.z.abs()
+            }) < 0.999
+            {
+                continue;
+            }
+            if terrain.block(pos + normal.round().as_ivec3()) == 90 {
+                continue;
+            }
+        }
+        let axis = normal.abs().max_element();
+        let mut light_pos = pos;
+        if axis > 0.999 {
+            let n = normal.round().as_ivec3();
+            let edge = if n.element_sum() > 0 { 1. } else { 0. };
+            let a = if n.x != 0 {
+                0
+            } else if n.y != 0 {
+                1
+            } else {
+                2
+            };
+            if p.iter().all(|p| (p[a] - edge).abs() < 1e-6) {
+                if crate::block::material::is_opaque_cube(terrain.block(pos + n)) {
+                    continue;
+                }
+                light_pos += n;
+            }
+        }
+        let base = mesh.vertices.len() as u32;
+        let sample = terrain.brightness_sample(light_pos, id);
+        for v in quad {
+            let mut v = *v;
+            v.position = (pos.as_vec3() + Vec3::from_array(v.position)).to_array();
+            (v.shade, v.tile) = crate::mesh::Vertex::gpu_lit(1., [sample; 4], v.tile);
+            if id == 90 {
+                v.mode = 19.;
+            }
+            mesh.vertices.push(v);
+        }
+        mesh.indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,681 @@
+mod app;
+mod assets;
+mod audio;
+mod benchmark;
+mod entity;
+mod fs;
+mod gameplay;
+mod net;
+mod render;
+mod save;
+mod settings;
+mod simulation;
+mod ui;
+mod visuals;
+#[cfg(target_arch = "wasm32")]
+mod web;
+mod world;
+mod worldgen;
+
+// Each folder's modules are also reachable by their own name, as `crate::<module>`.
+use {
+    audio::*, entity::*, gameplay::*, net::*, render::*, save::*, simulation::*, ui::*, visuals::*,
+    world::*, worldgen::*,
+};
+
+use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use winit::{
+    application::ApplicationHandler,
+    dpi::LogicalSize,
+    event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    keyboard::{KeyCode, PhysicalKey},
+    window::{CursorGrabMode, Window, WindowId},
+};
+
+use assets::Atlas;
+use camera::Camera;
+use mesh::Mesh;
+use renderer::Renderer;
+use terrain::Terrain;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Oxide Client: native Minecraft Beta 1.7.3 terrain viewer"
+)]
+struct Options {
+    /// Override the saved graphics backend for this run.
+    #[arg(long, value_enum, ignore_case = true)]
+    graphics_backend: Option<settings::GraphicsBackend>,
+    /// Override saved Smooth Lighting for this run (true or false).
+    #[arg(long)]
+    smooth_lighting: Option<bool>,
+    /// Run singleplayer worlds on this vanilla Beta 1.7.3 server JAR instead of natively.
+    #[arg(long)]
+    singleplayer_server: Option<PathBuf>,
+    /// Copy a Java Beta 1.7.3 world folder into Oxide saves, then show the menu.
+    #[arg(long, value_name = "WORLD_FOLDER")]
+    import_world: Option<PathBuf>,
+    /// Time of day for diagnostic previews and snapshots (6000 is noon).
+    #[arg(long, default_value_t = 6000)]
+    time: i64,
+    /// Show FPS, frame-time statistics and renderer counters (F3 toggles).
+    #[arg(long)]
+    fps: bool,
+    /// Record frame timings and coordinates to a CSV file.
+    #[arg(long, value_name = "CSV")]
+    frame_log: Option<PathBuf>,
+    /// Run the standard benchmark, write its JSON record here and exit (docs/BENCHMARK.md).
+    #[arg(long, value_name = "JSON", conflicts_with_all = [
+        "server", "snapshot", "entity_preview", "import_world", "singleplayer_server",
+        "smooth_lighting", "fps", "width", "height", "username",
+    ])]
+    benchmark: Option<PathBuf>,
+    /// Local legacy resources or Minecraft/launcher directory for sounds and music.
+    #[arg(long)]
+    sounds: Option<PathBuf>,
+    #[arg(long)]
+    mute: bool,
+    // Older Oxide launchers always pass this option. The swing now always uses eight ticks.
+    #[arg(long = "animation-preset", hide = true, value_parser = ["vanilla", "hydra"])]
+    legacy_animation_preset: Option<String>,
+    /// Inspect the baseline entity models using local skins, without a server.
+    #[arg(long, conflicts_with = "server")]
+    entity_preview: bool,
+    /// Join a local/offline-mode Beta 1.7.3 server, e.g. 127.0.0.1:25565.
+    #[arg(long, value_name = "HOST:PORT")]
+    server: Option<String>,
+    /// Player name, supplied at launch; menus never edit it.
+    #[arg(long, default_value = "Oxide_Explorer", value_parser = parse_username)]
+    username: String,
+    /// Override embedded textures with a Beta directory, JAR, ZIP, or terrain.png.
+    #[arg(long)]
+    assets: Option<PathBuf>,
+    /// Use development colors without loading game assets.
+    #[arg(long)]
+    preview_colors: bool,
+    #[arg(long, default_value_t = 173, allow_hyphen_values = true)]
+    seed: i64,
+    /// Number of chunks around the center; 0 displays a single chunk.
+    #[arg(long,default_value_t=2,value_parser=clap::value_parser!(i32).range(0..=4))]
+    radius: i32,
+    #[arg(long,default_value_t=0,allow_hyphen_values=true,value_parser=clap::value_parser!(i32).range(-100_000..=100_000))]
+    chunk_x: i32,
+    #[arg(long,default_value_t=0,allow_hyphen_values=true,value_parser=clap::value_parser!(i32).range(-100_000..=100_000))]
+    chunk_z: i32,
+    #[arg(long,default_value_t=1280,value_parser=clap::value_parser!(u32).range(64..=4096))]
+    width: u32,
+    #[arg(long,default_value_t=800,value_parser=clap::value_parser!(u32).range(64..=4096))]
+    height: u32,
+    /// Render a PNG without opening a window, then exit.
+    #[arg(long, value_name = "PNG")]
+    snapshot: Option<PathBuf>,
+}
+
+fn parse_username(value: &str) -> std::result::Result<String, String> {
+    if !value.is_empty()
+        && value.len() <= 16
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    {
+        Ok(value.into())
+    } else {
+        Err("Use a Beta username of 1 to 16 ASCII letters, numbers, or underscores".into())
+    }
+}
+
+impl Options {
+    fn effective_graphics_backend(&self, saved: &settings::Settings) -> settings::GraphicsBackend {
+        self.graphics_backend.unwrap_or(saved.graphics_backend)
+    }
+}
+
+fn main() -> Result<()> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut options = Options::parse();
+    // The page has no command line: it supplies the player's jar and name.
+    #[cfg(target_arch = "wasm32")]
+    let Some(launch) = web::launch() else {
+        return Ok(());
+    };
+    #[cfg(target_arch = "wasm32")]
+    let mut options = Options::try_parse_from(["oxide-client", "--username", &launch.username])
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let benchmark = options
+        .benchmark
+        .clone()
+        .map(|path| benchmark::Benchmark::new(path, options.frame_log.is_some()))
+        .transpose()
+        .context("Preparing the benchmark")?;
+    if benchmark.is_some() {
+        options.username = benchmark::USERNAME.into();
+        options.mute = true;
+    }
+    if let Some(path) = &options.import_world {
+        let world = singleplayer::import_world(&singleplayer::worlds_root(), path)?;
+        println!("Imported world: {} ({})", world.name, world.path.display());
+    }
+    let started = Instant::now();
+    let main_menu =
+        options.server.is_none() && options.snapshot.is_none() && !options.entity_preview;
+    // The benchmark never reads or writes the player's options.
+    let mut saved = if benchmark.is_some() {
+        benchmark::settings(options.graphics_backend)
+    } else {
+        settings::Settings::load(&settings::path())
+    };
+    if let Some(smooth) = options.smooth_lighting {
+        saved.smooth_lighting = smooth;
+    }
+    let smooth = saved.smooth_lighting;
+    // Before the first mesh: signs bake display light.
+    lighting::set_display_gamma(saved.gamma);
+    hud::set_gui_scale(saved.gui_scale);
+    #[cfg(not(target_arch = "wasm32"))]
+    let base_atlas = Atlas::load(options.assets.as_deref(), options.preview_colors)?;
+    #[cfg(target_arch = "wasm32")]
+    let base_atlas = Atlas::from_jar(launch.jar)?;
+    let atlas = if saved.texture_pack.is_empty() {
+        base_atlas.clone()
+    } else {
+        match base_atlas
+            .clone()
+            .with_pack(std::path::Path::new(&saved.texture_pack))
+        {
+            Ok(atlas) => atlas,
+            Err(e) => {
+                eprintln!("Selected texture pack unavailable: {e:#}");
+                saved.texture_pack.clear();
+                base_atlas.clone()
+            }
+        }
+    };
+    mesh::set_opaque_tiles(atlas.opaque_tiles());
+    println!(
+        "Textures: {} ({}x{})",
+        atlas.source,
+        atlas.pixels.width(),
+        atlas.pixels.height()
+    );
+    let mut appearances =
+        player_appearance::Appearances::new(&atlas.skins[assets::Skin::Player as usize])?;
+    appearances.set_osm_disabled(saved.disable_osm_cosmetics);
+    let mut remote = options
+        .server
+        .as_deref()
+        .map(|server| network::Session::join(server, &options.username))
+        .transpose()?;
+    let (mut offline, preview_entities) = if options.entity_preview {
+        let (terrain, entities) = entity_mesh::preview();
+        (Some(terrain), Some(entities))
+    } else if main_menu {
+        (Some(Terrain::empty()), None)
+    } else if remote.is_none() {
+        println!(
+            "Generating Beta terrain: seed {}, center ({}, {}), radius {}...",
+            options.seed, options.chunk_x, options.chunk_z, options.radius
+        );
+        (
+            Some(Terrain::generate(
+                options.seed,
+                (options.chunk_x, options.chunk_z),
+                options.radius,
+            )),
+            None,
+        )
+    } else {
+        (None, None)
+    };
+    if let Some(terrain) = remote.as_mut().map(|s| &mut s.terrain).or(offline.as_mut()) {
+        terrain.lighting.colors = Arc::new(atlas.colors.clone());
+        terrain.lighting.smooth = smooth;
+    }
+    if let Some(session) = &mut remote {
+        session.terrain.lighting.sky_subtracted = lighting::sky_subtracted(
+            session.visual_time(),
+            session.dimension,
+            session.visual_rain_strength(),
+            session.visual_thunder_strength(),
+        );
+    } else if let Some(terrain) = &mut offline {
+        terrain.lighting.sky_subtracted = lighting::sky_subtracted(options.time, 0, 0., 0.);
+    }
+    let terrain = remote
+        .as_ref()
+        .map(|session| &session.terrain)
+        .or(offline.as_ref())
+        .unwrap();
+    // Interactive servers start streaming as soon as the window opens. Static
+    // previews and snapshots keep their synchronous, complete-mesh path.
+    let mesh = if remote.is_some() && options.snapshot.is_none() {
+        Mesh::default()
+    } else {
+        Mesh::build(terrain)
+    };
+    if remote.is_some() && options.snapshot.is_none() {
+        println!(
+            "{} chunks received in {:.2}s; meshing continues in the background.",
+            terrain.chunks.len(),
+            started.elapsed().as_secs_f32()
+        );
+    } else {
+        println!(
+            "{} chunks, {} visible faces, {} triangles; ready in {:.2}s.",
+            terrain.chunks.len(),
+            mesh.indices.len() / 6,
+            mesh.indices.len() / 3,
+            started.elapsed().as_secs_f32()
+        );
+    }
+    let chunk_count = terrain.chunks.len();
+    let mut camera = Camera::new(terrain);
+    if let Some(pose) = remote.as_ref().and_then(|s| s.spawn) {
+        camera.set_remote(pose);
+    }
+    if options.entity_preview {
+        camera.look_at(glam::Vec3::new(21., 13., 24.), glam::Vec3::new(8., 1.5, 7.));
+    }
+    let player_feet = remote
+        .as_ref()
+        .and_then(|session| session.spawn)
+        .map_or(terrain.target.as_dvec3(), |pose| pose.feet);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = &options.snapshot {
+        let mut renderer = pollster::block_on(Renderer::new_with_backend(
+            None,
+            &mesh,
+            &atlas,
+            (options.width, options.height),
+            options.effective_graphics_backend(&saved),
+            saved.prefer_integrated_gpu,
+        ))?;
+        renderer.set_clouds(saved.clouds);
+        renderer.set_render_scale(saved.render_scale);
+        renderer.set_environment(
+            terrain,
+            remote.as_ref().map_or(options.time, |s| s.visual_time()),
+            remote.as_ref().map_or(0., |s| s.visual_rain_strength()),
+            camera.position,
+        );
+        if let Some(entities) = remote
+            .as_ref()
+            .map(|session| &session.entities)
+            .or(preview_entities.as_ref())
+        {
+            let origin = camera.precise_position();
+            if remote.is_some() {
+                appearances.sync(entities, Some(&options.username), &mut renderer);
+            }
+            let entities_mesh = entity_mesh::build_world_appearance(
+                entities,
+                Instant::now(),
+                0.,
+                Some(terrain),
+                origin,
+                camera.forward(),
+                Some(&appearances),
+            );
+            let (ghost, labels) = nameplates::build(
+                entities,
+                Instant::now(),
+                origin,
+                camera.forward(),
+                &atlas.ui.glyph_widths,
+            );
+            renderer.replace_labels(&ghost, &labels);
+            renderer.update_sign_text(terrain, &camera, &atlas.ui.glyph_widths);
+            renderer.replace_relative_entities(&entities_mesh, origin);
+            if saved.entity_shadows {
+                renderer.replace_shadows(&entity_shadows::build(
+                    entities,
+                    terrain,
+                    Instant::now(),
+                    origin,
+                    origin,
+                ));
+            }
+            println!("Rendered {} tracked entities.", entities.tracked.len());
+        }
+        if !options.entity_preview {
+            let empty = inventory::Inventory::default();
+            let inventory = remote.as_ref().map_or(&empty, |session| &session.inventory);
+            let health = remote.as_ref().map_or(20, |session| session.health);
+            let mut hand = first_person::FirstPerson::default();
+            for _ in 0..8 {
+                hand.advance(0.05, camera.position, false, inventory.held());
+            }
+            renderer.update_overlay(
+                &hud::Hud::new(health),
+                inventory,
+                &hand,
+                &atlas.ui.glyph_widths,
+                None,
+                true,
+            );
+        }
+        return renderer.snapshot(&camera, path);
+    }
+    let mut chunk_stream = remote
+        .as_ref()
+        .map(|_| chunk_stream::ChunkStream::configured(saved.mesh_threads))
+        .transpose()?;
+    if let Some(session) = &mut remote {
+        if let Some(pose) = session.correction.take() {
+            camera.set_remote(pose);
+        }
+        session.dirty.clear();
+        for &key in session.terrain.chunks.keys() {
+            chunk_stream
+                .as_mut()
+                .unwrap()
+                .invalidate(&session.terrain, key);
+        }
+    }
+    println!(
+        "WASD: move; Space: jump; Shift: sneak; 1-9/wheel: hotbar; Q: drop; E: inventory; T or /: chat; Esc: pause; F2: screenshot; R: permitted flight; Tab+wheel: flight speed."
+    );
+    let title = if let Some(server) = &options.server {
+        format!("Oxide | Beta server {server} | {chunk_count} chunks")
+    } else {
+        format!(
+            "Oxide | Beta 1.7.3 | Seed {} | {chunk_count} chunks",
+            options.seed
+        )
+    };
+    let health = remote.as_ref().map_or(20, |session| session.health);
+    let hand = first_person::FirstPerson::default();
+    let audio_installation = assets::configured_path(options.assets.as_deref());
+    let effects = effects::Effects::new(
+        options.sounds.as_deref(),
+        audio_installation.as_deref(),
+        !options.mute,
+    );
+    let frame_log = options
+        .frame_log
+        .as_deref()
+        .map(frame_metrics::FrameLog::create)
+        .transpose()
+        .context("Opening frame timing log")?;
+    let mut statistics = match &benchmark {
+        Some(b) => statistics::Statistics::from_path(&b.root().join("stats.json")),
+        None => statistics::Statistics::load(&options.username),
+    };
+    statistics.add(1000, 1);
+    let flight = flight::Flight::lookup(&options.username);
+    let mut auto_login = auto_login::AutoLogin::new(settings::root().join("login-passwords.json"));
+    if remote.as_ref().is_some_and(|s| !s.is_local())
+        && let Some(address) = &options.server
+    {
+        auto_login.begin(address, &options.username)?;
+    }
+    let mut minimap = minimap::Minimap::default();
+    if let Some(address) = &options.server
+        && let Err(error) = minimap.set_scope(format!("server:{address}"), &waypoint_path())
+    {
+        eprintln!("Loading waypoints: {error:#}");
+    }
+    let event_loop = EventLoop::<()>::with_user_event().build()?;
+    // mod_HowManyItems: Config.init.
+    let item_config = item_browser::Config::load(&item_browser::Config::path());
+    let spc = commands::Spc::new(commands::Spc::folder());
+    let mut app = App {
+        items: item_browser::ItemBrowser::new(&item_config),
+        spc,
+        wake: event_loop.create_proxy(),
+        local_server: None,
+        saving: None,
+        save_return: gui::Screen::Main,
+        restart_world: None,
+        worlds: Vec::new(),
+        world_import: None,
+        last_pack_scan: Instant::now(),
+        base_atlas,
+        statistics,
+        last_stat_save: Instant::now(),
+        last_entity_attack: None,
+        show_performance: options.fps,
+        frame_meter: frame_metrics::FrameMeter::default(),
+        frame_log,
+        update_cpu_ms: 0.,
+        minimap,
+        minimap_palette: minimap::Palette::from_atlas(&atlas.pixels),
+        gui: {
+            let mut gui = gui::Gui::new(main_menu);
+            gui.startup_graphics_backend = saved.graphics_backend;
+            gui.startup_integrated_gpu = saved.prefer_integrated_gpu;
+            gui.active_mesh_threads = chunk_stream.as_ref().map(|_| saved.mesh_threads);
+            gui.options = saved;
+            gui.graphics_backend_override = options.graphics_backend;
+            gui.items = item_config;
+            let wake = event_loop.create_proxy();
+            gui.servers.set_wake(move || {
+                let _ = wake.send_event(());
+            });
+            gui
+        },
+        connecting: None,
+        options,
+        atlas,
+        mesh,
+        offline,
+        preview_entities,
+        offline_inventory: inventory::Inventory::default(),
+        hud: hud::Hud::new(health),
+        hand,
+        effects,
+        ambient: ambient_particles::Ambient::default(),
+        appearances,
+        local_entities: entities::Entities::default(),
+        perspective: camera::Perspective::FirstPerson,
+        zoom_mouse: Default::default(),
+        feedback: Vec::new(),
+        cursor: [0.; 2],
+        interaction: interactions::Controller::default(),
+        target: None,
+        using_item: false,
+        last_interaction: Instant::now(),
+        hud_visible: true,
+        wheel: 0.,
+        attacking: false,
+        player: player::Player::new(player_feet),
+        flight,
+        auto_login,
+        last_physics: Instant::now(),
+        rider_turn: entity_pose::RiderTurn::default(),
+        animation_start: Instant::now(),
+        remote,
+        chunk_stream,
+        camera,
+        title,
+        window: None,
+        renderer: None,
+        #[cfg(target_arch = "wasm32")]
+        opening_renderer: Default::default(),
+        #[cfg(target_arch = "wasm32")]
+        touch: Default::default(),
+        pad: Default::default(),
+        keys: HashSet::new(),
+        clipboard: Default::default(),
+        captured: false,
+        occluded: false,
+        surface_sized: true,
+        last_frame: Instant::now(),
+        error: None,
+        benchmark_root: benchmark.as_ref().map(|b| b.root().to_owned()),
+        benchmark,
+        benchmark_valid: None,
+    };
+    event_loop.set_control_flow(ControlFlow::Wait);
+    // The browser's own event loop drives the page; this returns at once.
+    #[cfg(target_arch = "wasm32")]
+    {
+        use winit::platform::web::EventLoopExtWebSys;
+        // The page's server field, ready in Direct Connect for a phone without a keyboard.
+        if !launch.server.is_empty() {
+            app.gui.address = launch.server;
+        }
+        event_loop.spawn_app(app);
+        return Ok(());
+    }
+    #[cfg_attr(target_arch = "wasm32", allow(unreachable_code))]
+    let ran = event_loop.run_app(&mut app);
+    if let Some(renderer) = &mut app.renderer {
+        renderer.cancel_startup();
+    }
+    // A run the event loop left early (an error, a failed renderer) is still recorded.
+    app.write_benchmark();
+    let (error, root, valid) = (
+        app.error.take(),
+        app.benchmark_root.take(),
+        app.benchmark_valid,
+    );
+    // The world's save threads finish as the app drops, before its folder is removed.
+    drop(app);
+    if let Some(root) = root
+        && let Err(e) = std::fs::remove_dir_all(&root)
+    {
+        eprintln!("Removing benchmark world {}: {e}", root.display());
+    }
+    ran?;
+    if let Some(error) = error {
+        return Err(error);
+    }
+    if valid == Some(false) {
+        // The record is written; the exit status tells scripts it is not a valid result.
+        std::process::exit(2);
+    }
+    Ok(())
+}
+
+struct Connecting {
+    result:
+        std::sync::mpsc::Receiver<Result<(network::Session, Option<singleplayer::LocalServer>)>>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+    stage: Arc<std::sync::atomic::AtomicU8>,
+    /// The web build joins on the game thread, a step each frame, until this deadline.
+    #[cfg(target_arch = "wasm32")]
+    joining: Option<(network::Session, Instant)>,
+}
+impl Drop for Connecting {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+struct App {
+    wake: EventLoopProxy<()>,
+    minimap: minimap::Minimap,
+    minimap_palette: minimap::Palette,
+    local_server: Option<singleplayer::LocalServer>,
+    saving: Option<std::sync::mpsc::Receiver<Result<()>>>,
+    save_return: gui::Screen,
+    restart_world: Option<singleplayer::World>,
+    worlds: Vec<singleplayer::World>,
+    world_import: Option<std::sync::mpsc::Receiver<Result<Option<singleplayer::World>>>>,
+    last_pack_scan: Instant,
+    base_atlas: Atlas,
+    statistics: statistics::Statistics,
+    last_stat_save: Instant,
+    last_entity_attack: Option<(i32, Instant)>,
+    show_performance: bool,
+    frame_meter: frame_metrics::FrameMeter,
+    frame_log: Option<frame_metrics::FrameLog>,
+    update_cpu_ms: f64,
+    gui: gui::Gui,
+    /// HowManyItems' overlay and recipe viewer; its config is the GUI's.
+    items: item_browser::ItemBrowser,
+    /// SinglePlayerCommands.
+    spc: commands::Spc,
+    connecting: Option<Connecting>,
+    options: Options,
+    atlas: Atlas,
+    mesh: Mesh,
+    offline: Option<Terrain>,
+    preview_entities: Option<entities::Entities>,
+    offline_inventory: inventory::Inventory,
+    hud: hud::Hud,
+    hand: first_person::FirstPerson,
+    hud_visible: bool,
+    wheel: f64,
+    effects: effects::Effects,
+    ambient: ambient_particles::Ambient,
+    appearances: player_appearance::Appearances,
+    local_entities: entities::Entities,
+    perspective: camera::Perspective,
+    zoom_mouse: camera::MouseSmoothing,
+    feedback: Vec<(targeting::BlockHit, u8, Instant)>,
+    cursor: [f32; 2],
+    interaction: interactions::Controller,
+    target: Option<targeting::Target>,
+    using_item: bool,
+    last_interaction: Instant,
+    attacking: bool,
+    player: player::Player,
+    flight: flight::Flight,
+    auto_login: auto_login::AutoLogin,
+    last_physics: Instant,
+    rider_turn: entity_pose::RiderTurn,
+    animation_start: Instant,
+    remote: Option<network::Session>,
+    chunk_stream: Option<chunk_stream::ChunkStream>,
+    camera: Camera,
+    title: String,
+    window: Option<Arc<Window>>,
+    renderer: Option<Renderer>,
+    /// The browser opens the GPU asynchronously; the renderer arrives here.
+    #[cfg(target_arch = "wasm32")]
+    opening_renderer: std::rc::Rc<std::cell::RefCell<Option<Result<Renderer>>>>,
+    /// Touch play in the browser.
+    #[cfg(target_arch = "wasm32")]
+    touch: app::touch::Controls,
+    pad: app::gamepad::Pad,
+    keys: HashSet<KeyCode>,
+    clipboard: clipboard::Clipboard,
+    captured: bool,
+    occluded: bool,
+    surface_sized: bool,
+    last_frame: Instant,
+    error: Option<anyhow::Error>,
+    benchmark: Option<benchmark::Benchmark>,
+    benchmark_root: Option<PathBuf>,
+    benchmark_valid: Option<bool>,
+}
+
+/// Runs a one-off job in the background: on its own thread natively. The browser build has no
+/// threads, so the game thread runs it as soon as the current screen has been drawn.
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_job(job: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(job);
+}
+#[cfg(target_arch = "wasm32")]
+fn spawn_job(job: impl FnOnce() + 'static) {
+    web::defer(job);
+}
+
+fn waypoint_path() -> PathBuf {
+    settings::root().join("waypoints.json")
+}
+
+fn frame_deadline(
+    drawable: bool,
+    limit: u16,
+    last_frame: Instant,
+    now: Instant,
+) -> Option<Instant> {
+    drawable.then(|| {
+        if limit == 0 {
+            now
+        } else {
+            last_frame + Duration::from_secs_f64(1. / f64::from(limit))
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests;

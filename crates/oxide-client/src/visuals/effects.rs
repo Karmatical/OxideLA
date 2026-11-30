@@ -1,0 +1,637 @@
+//! Bounded interaction feedback: atlas debris, selection edges, cracks, and local sound assets.
+use crate::{
+    geometry::BoundingBox,
+    mesh::{self, Mesh, Vertex},
+    targeting::BlockHit,
+    terrain::Terrain,
+};
+use glam::{DVec3, Vec3};
+use rodio::{Decoder, OutputStream, OutputStreamBuilder, Sink, Source};
+use std::{
+    collections::BTreeMap,
+    io::Cursor,
+    path::{Path, PathBuf},
+};
+struct ActiveSound {
+    sink: Sink,
+    volume: f32,
+    spatial: Option<(DVec3, f32, crate::spatial_audio::Gains)>,
+}
+pub struct Effects {
+    listener_yaw: f32,
+    item_random: crate::biome::JavaRandom,
+    world_audio: crate::world_audio::WorldAudio,
+    last_world_audio: web_time::Instant,
+    random: u32,
+    sound_random: crate::biome::JavaRandom,
+    audio: Option<OutputStream>,
+    roots: Vec<PathBuf>,
+    sounds: BTreeMap<String, Vec<rodio::buffer::SamplesBuffer>>,
+    sinks: Vec<ActiveSound>,
+    sound_volume: f32,
+    music_volume: f32,
+    music: Vec<PathBuf>,
+    music_sink: Option<Sink>,
+    record_sink: Option<(Sink, DVec3, crate::spatial_audio::Gains)>,
+    next_music: web_time::Instant,
+}
+impl Effects {
+    pub fn new(root: Option<&Path>, installation: Option<&Path>, enabled: bool) -> Self {
+        let roots = crate::audio_assets::discover(root, installation);
+        if enabled {
+            if roots.is_empty() {
+                eprintln!(
+                    "No local audio resources found. Use --sounds <resources-directory> to enable sounds and music."
+                );
+            } else {
+                for root in &roots {
+                    println!("Audio resources: {}", root.display());
+                }
+            }
+        }
+        let audio = if enabled {
+            match OutputStreamBuilder::open_default_stream() {
+                Ok(mut a) => {
+                    a.log_on_drop(false);
+                    Some(a)
+                }
+                Err(e) => {
+                    eprintln!("Audio unavailable: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let mut music = Vec::new();
+        for root in &roots {
+            music = crate::audio_assets::music(root);
+            if !music.is_empty() {
+                break;
+            }
+        }
+        let seed = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as i64;
+        let mut random = crate::biome::JavaRandom::new(seed);
+        let music_delay = random.int(12000) as f32 / 20.;
+        Self {
+            listener_yaw: 0.,
+            item_random: crate::biome::JavaRandom::new(173),
+            world_audio: Default::default(),
+            last_world_audio: web_time::Instant::now(),
+            sinks: Vec::new(),
+            sound_volume: 1.,
+            music_volume: 1.,
+            music,
+            music_sink: None,
+            record_sink: None,
+            next_music: web_time::Instant::now() + std::time::Duration::from_secs_f32(music_delay),
+            random: 173,
+            sound_random: crate::biome::JavaRandom::new(seed),
+            audio,
+            roots,
+            sounds: BTreeMap::new(),
+        }
+    }
+    fn random(&mut self) -> f32 {
+        self.random ^= self.random << 13;
+        self.random ^= self.random >> 17;
+        self.random ^= self.random << 5;
+        self.random as f32 / u32::MAX as f32
+    }
+    pub fn set_volumes(&mut self, sound: u8, music: u8) {
+        self.sound_volume = f32::from(sound) / 100.;
+        self.music_volume = f32::from(music) / 100.;
+        for active in &self.sinks {
+            active.sink.set_volume(active.volume * self.sound_volume);
+        }
+        if let Some(sink) = &self.music_sink {
+            sink.set_volume(self.music_volume);
+        }
+    }
+    pub fn music_deadline(
+        &self,
+        now: web_time::Instant,
+        paused: bool,
+    ) -> Option<web_time::Instant> {
+        if paused || self.music_volume == 0. || self.audio.is_none() || self.music.is_empty() {
+            return None;
+        }
+        if self.music_sink.is_some() || self.record_sink.is_some() {
+            Some(now + std::time::Duration::from_secs(1))
+        } else {
+            Some(self.next_music)
+        }
+    }
+    pub fn update_music(&mut self, paused: bool) {
+        if let Some(sink) = &self.music_sink {
+            if paused {
+                sink.pause();
+            } else {
+                sink.play();
+            }
+        }
+        if let Some((sink, _, _)) = &self.record_sink {
+            if paused {
+                sink.pause();
+            } else {
+                sink.play();
+            }
+        }
+        if self
+            .record_sink
+            .as_ref()
+            .is_some_and(|(sink, _, _)| sink.empty())
+        {
+            self.record_sink = None;
+        }
+        if paused
+            || self.music_volume == 0.
+            || self.audio.is_none()
+            || self.music.is_empty()
+            || self.record_sink.is_some()
+        {
+            return;
+        }
+        if self.music_sink.as_ref().is_some_and(Sink::empty) {
+            self.music_sink = None;
+            let delay = 600. + self.random() * 600.;
+            self.next_music = web_time::Instant::now() + std::time::Duration::from_secs_f32(delay);
+        }
+        if self.music_sink.is_none() && web_time::Instant::now() >= self.next_music {
+            let index = (self.random() * self.music.len() as f32) as usize % self.music.len();
+            if let Ok(file) = std::fs::File::open(&self.music[index])
+                && let Ok(source) = crate::legacy_vorbis::Vorbis::new(file)
+            {
+                let sink = Sink::connect_new(self.audio.as_ref().unwrap().mixer());
+                sink.set_volume(self.music_volume);
+                sink.append(source);
+                self.music_sink = Some(sink);
+            } else {
+                self.next_music = web_time::Instant::now() + std::time::Duration::from_secs(30);
+            }
+        }
+    }
+    pub fn advance(&mut self, _dt: f32) {
+        self.sinks.retain(|active| !active.sink.empty());
+    }
+    pub fn world(
+        &mut self,
+        world: Option<(&crate::terrain::Terrain, &crate::entities::Entities)>,
+        listener: DVec3,
+        paused: bool,
+        weather: (f32, bool),
+    ) {
+        let now = web_time::Instant::now();
+        let dt = now.duration_since(self.last_world_audio).as_secs_f64();
+        self.last_world_audio = now;
+        let Some((terrain, entities)) = world else {
+            self.world_audio = Default::default();
+            self.record_sink = None;
+            return;
+        };
+        if let Some((sink, position, gains)) = &self.record_sink {
+            crate::spatial_audio::update(gains, *position, listener, self.listener_yaw);
+            let gain = 0.5 * (1. - position.distance(listener) as f32 / 64.).clamp(0., 1.);
+            sink.set_volume(gain * self.sound_volume);
+        }
+        if !paused {
+            for sound in self
+                .world_audio
+                .advance(dt, terrain, Some(entities), listener, weather)
+            {
+                self.event(sound, listener);
+            }
+        }
+    }
+    pub fn record(&mut self, item: i32, position: DVec3, listener: DVec3) {
+        self.record_sink = None;
+        let Some(name) = crate::audio_assets::record_name(item) else {
+            return;
+        };
+        let Some(audio) = &self.audio else {
+            return;
+        };
+        let Some(path) = crate::audio_assets::record(&self.roots, name) else {
+            eprintln!("Missing local record: {name}");
+            return;
+        };
+        if let Ok(file) = std::fs::File::open(path)
+            && let Ok(source) = crate::legacy_vorbis::Vorbis::new(file)
+        {
+            let gains = crate::spatial_audio::gains();
+            crate::spatial_audio::update(&gains, position, listener, self.listener_yaw);
+            let sink = start_sound(
+                audio.mixer(),
+                crate::spatial_audio::Stereo::new(source, gains.clone()),
+                0.5 * (1. - position.distance(listener) as f32 / 64.).clamp(0., 1.)
+                    * self.sound_volume,
+                (audio.config().channel_count(), audio.config().sample_rate()),
+            );
+            self.record_sink = Some((sink, position, gains));
+            self.music_sink = None;
+        }
+    }
+    pub fn block_sound(
+        &mut self,
+        id: u8,
+        hit: bool,
+        placed: bool,
+        position: DVec3,
+        listener: DVec3,
+    ) {
+        use crate::sound_rules::BlockEvent;
+        let event = if hit {
+            BlockEvent::Hit
+        } else if placed {
+            BlockEvent::Place
+        } else {
+            BlockEvent::Break
+        };
+        if let Some(sound) = crate::sound_rules::block(id, event, position + DVec3::splat(0.5)) {
+            self.event(sound, listener);
+        }
+    }
+    pub fn event(&mut self, sound: crate::sound_rules::Sound, listener: DVec3) {
+        // EntityPlayerSP.onLivingUpdate: SoundManager.playSoundFX, unplaced at a quarter gain,
+        // so the jump to the other dimension doesn't leave the sound behind.
+        if matches!(sound.name.as_str(), "portal.trigger" | "portal.travel") {
+            self.play(&sound.name, sound.volume.min(1.) * 0.25, sound.pitch);
+            return;
+        }
+        self.sound(
+            &sound.name,
+            sound.volume,
+            sound.pitch,
+            sound.position,
+            listener,
+        );
+    }
+    pub fn water_entry(&mut self, entry: crate::visual_effects::WaterEntry, listener: DVec3) {
+        let sound = crate::sound_rules::water_entry(entry, &mut self.sound_random);
+        self.event(sound, listener);
+    }
+    pub fn ui_click(&mut self) {
+        // GuiScreen.mouseClicked -> SoundManager.playSoundFX: no attenuation, quarter gain.
+        self.play("random.click", 0.25, 1.);
+    }
+    /// HowManyItems' trash taking one item: random.click at full gain.
+    pub fn trash_click(&mut self) {
+        self.play("random.click", 1., 1.);
+    }
+    pub fn projectile(&mut self, item: u16, has_arrow: bool, position: DVec3, listener: DVec3) {
+        if let Some(sound) =
+            crate::sound_rules::projectile(item, has_arrow, position, &mut self.item_random)
+        {
+            self.event(sound, listener);
+        }
+    }
+    pub fn activate(
+        &mut self,
+        terrain: &crate::terrain::Terrain,
+        pos: glam::IVec3,
+        listener: DVec3,
+    ) {
+        if let Some(sound) = crate::sound_rules::activate(terrain, pos, &mut self.item_random) {
+            self.event(sound, listener);
+        }
+    }
+    pub fn fire_ignite(&mut self, terrain: &Terrain, pos: glam::IVec3, listener: DVec3) {
+        if let Some(sound) = crate::sound_rules::fire_ignite(terrain, pos, &mut self.item_random) {
+            self.event(sound, listener);
+        }
+    }
+    pub fn listener(&mut self, position: DVec3, yaw: f32) {
+        self.listener_yaw = yaw;
+        for active in &mut self.sinks {
+            if let Some((source, volume, gains)) = &active.spatial {
+                crate::spatial_audio::update(gains, *source, position, yaw);
+                active.volume = crate::sound_rules::gain(*volume, source.distance(position) as f32);
+                active.sink.set_volume(active.volume * self.sound_volume);
+            }
+        }
+    }
+    pub fn sound(&mut self, name: &str, volume: f32, pitch: f32, position: DVec3, listener: DVec3) {
+        let gain = crate::sound_rules::gain(volume, position.distance(listener) as f32);
+        if gain > 0. {
+            self.play_at(name, gain, pitch, Some((position, volume, listener)));
+        }
+    }
+    fn play(&mut self, name: &str, volume: f32, pitch: f32) {
+        self.play_at(name, volume, pitch, None);
+    }
+    fn play_at(
+        &mut self,
+        name: &str,
+        volume: f32,
+        pitch: f32,
+        spatial: Option<(DVec3, f32, DVec3)>,
+    ) {
+        self.sinks.retain(|active| !active.sink.empty());
+        if self.audio.is_none() || self.sound_volume == 0. || self.sinks.len() >= 256 {
+            return;
+        }
+        if !self.sounds.contains_key(name) {
+            let clips: Vec<_> = crate::audio_assets::clips(&self.roots, name)
+                .into_iter()
+                .filter_map(|bytes| {
+                    let source = decode_clip(bytes)?;
+                    // Like Paulscode's SoundBuffer, keep decoded PCM continuous
+                    // across Vorbis packets and share it between overlapping plays.
+                    Some(rodio::buffer::SamplesBuffer::new(
+                        source.channels(),
+                        source.sample_rate(),
+                        source.collect::<Vec<_>>(),
+                    ))
+                })
+                .collect();
+            if clips.is_empty() {
+                eprintln!("Missing local sound: {name}");
+            }
+            self.sounds.insert(name.into(), clips);
+        }
+        let clips = &self.sounds[name];
+        if clips.is_empty() {
+            return;
+        }
+        // Paulscode clamps pitch before playback. Apply it before any mixer
+        // format queries, rather than changing a sink's rate lazily.
+        // SoundPool has its own java.util.Random and calls nextInt(size),
+        // independently of music timing, pitch randomization and particle RNGs.
+        let source = clips[self.sound_random.int(clips.len() as u32)]
+            .clone()
+            .speed(pitch.clamp(0.5, 2.));
+        let spatial = spatial.map(|(position, volume, listener)| {
+            let gains = crate::spatial_audio::gains();
+            crate::spatial_audio::update(&gains, position, listener, self.listener_yaw);
+            (position, volume, gains)
+        });
+        let audio = self.audio.as_ref().unwrap();
+        let mixer = audio.mixer();
+        let format = (audio.config().channel_count(), audio.config().sample_rate());
+        let volume_setting = volume * self.sound_volume;
+        let sink = if let Some((_, _, gains)) = &spatial {
+            start_sound(
+                mixer,
+                crate::spatial_audio::Stereo::new(source, gains.clone()),
+                volume_setting,
+                format,
+            )
+        } else {
+            start_sound(mixer, source, volume_setting, format)
+        };
+        self.sinks.push(ActiveSound {
+            sink,
+            volume,
+            spatial,
+        });
+    }
+    pub fn build(
+        &self,
+        terrain: &Terrain,
+        target: Option<BlockHit>,
+        cracks: Option<(BlockHit, u8)>,
+        _forward: Vec3,
+    ) -> Mesh {
+        let mut m = Mesh::default();
+        if let Some(hit) = target {
+            outline(&mut m, hit.bounds.inflate(DVec3::splat(0.002)));
+        }
+        if let Some((hit, stage)) = cracks {
+            m.append(breaking_mesh(terrain, hit, stage));
+        }
+        m
+    }
+}
+
+fn decode_clip(bytes: Vec<u8>) -> Option<Box<dyn Source<Item = f32> + Send>> {
+    if bytes.starts_with(b"OggS") {
+        Some(Box::new(
+            crate::legacy_vorbis::Vorbis::new(Cursor::new(bytes)).ok()?,
+        ))
+    } else {
+        Some(Box::new(Decoder::try_from(Cursor::new(bytes)).ok()?))
+    }
+}
+
+// RenderGlobal.drawBlockBreaking redraws RenderBlocks with an override texture,
+// disabled vertex colours and polygon offset, rather than inflating a pick box.
+fn breaking_mesh(terrain: &Terrain, hit: BlockHit, stage: u8) -> Mesh {
+    let mut mesh = Mesh::default();
+    let (id, meta) = terrain.block_state(hit.pos);
+    if matches!(id, 63 | 68) {
+        // Signs use a tile-entity model. Extend the overlay to its board/stick.
+        crate::object_mesh::sign(&mut mesh, terrain, hit.pos, id, meta);
+        for quad in mesh.vertices.as_chunks_mut::<4>().0 {
+            for axis in 0..2 {
+                let lo = quad
+                    .iter()
+                    .map(|v| v.uv[axis])
+                    .fold(f32::INFINITY, f32::min);
+                let hi = quad
+                    .iter()
+                    .map(|v| v.uv[axis])
+                    .fold(f32::NEG_INFINITY, f32::max);
+                for v in quad.iter_mut() {
+                    v.uv[axis] = (v.uv[axis] - lo) / (hi - lo).max(1e-6);
+                }
+            }
+        }
+    } else if crate::special_blocks::append(&mut mesh, terrain, hit.pos, id, meta) {
+        // Captured RenderBlocks UVs address the complete terrain atlas.
+        for v in &mut mesh.vertices {
+            v.uv = v.uv.map(|u| (u * 16.).rem_euclid(1.));
+        }
+    } else {
+        cube(&mut mesh, hit.bounds, 0, 9., [1.; 3]);
+        // Standard faces crop the texture to block bounds (slabs, buttons, etc.).
+        for (quad, face) in mesh
+            .vertices
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(&mesh::FACES)
+        {
+            for v in quad {
+                v.uv = mesh::face_uv(
+                    face.normal,
+                    Vec3::from_array(v.position) - hit.pos.as_vec3(),
+                );
+            }
+        }
+    }
+    for v in &mut mesh.vertices {
+        v.tile = u32::from(240 + stage.min(9));
+        v.mode = 9.;
+        v.tint = [1.; 3];
+        v.shade = 1.;
+    }
+    mesh
+}
+// Rodio's empty queue advertises mono/44100 until its first sample. Prime the
+// queue before attaching it so the mixer sees the actual channels and pitched
+// sample rate, retaining that first sample in the wrapper.
+fn start_sound<S: Source + Send + 'static>(
+    mixer: &rodio::mixer::Mixer,
+    source: S,
+    volume: f32,
+    format: (u16, u32),
+) -> Sink {
+    // Resample continuously before the queue: its short control spans must not
+    // restart fractional resampling phases and distort a short pop.
+    let source = rodio::source::UniformSourceIterator::new(source, format.0, format.1);
+    let (sink, queue) = Sink::new();
+    sink.set_volume(volume);
+    sink.append(source);
+    mixer.add(crate::spatial_audio::Primed::new(queue));
+    sink
+}
+
+fn quad(
+    mesh: &mut Mesh,
+    corners: [Vec3; 4],
+    tile: u32,
+    mode: f32,
+    tint: [f32; 3],
+    uv: [[f32; 2]; 4],
+) {
+    let base = mesh.vertices.len() as u32;
+    for (p, uv) in corners.into_iter().zip(uv) {
+        mesh.vertices.push(Vertex {
+            #[cfg(debug_assertions)]
+            prism: Default::default(),
+            position_low: [0.; 3],
+            position: p.to_array(),
+            uv,
+            tint,
+            shade: 1.,
+            mode,
+            tile,
+        });
+    }
+    mesh.indices
+        .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+fn cube(mesh: &mut Mesh, bb: BoundingBox, tile: u32, mode: f32, tint: [f32; 3]) {
+    for f in &mesh::FACES {
+        quad(
+            mesh,
+            f.corners
+                .map(|c| bb.min.as_vec3() + Vec3::from_array(c) * bb.size().as_vec3()),
+            tile,
+            mode,
+            tint,
+            f.corners
+                .map(|p| mesh::face_uv(f.normal, Vec3::from_array(p))),
+        );
+    }
+}
+/// RenderFish's line, a 1-pixel black GL line strip: from the angler's hand (off the eyes,
+/// turned with the view and the swing; in third person off the body) sagging to just above
+/// the hook. `eyes` is posY, angles are Java degrees, `body_yaw` radians.
+#[allow(clippy::too_many_arguments)]
+pub fn fishing_line(
+    m: &mut Mesh,
+    eyes: DVec3,
+    yaw: f32,
+    pitch: f32,
+    body_yaw: f32,
+    swing: f32,
+    third_person: bool,
+    hook: DVec3,
+) {
+    let rad = std::f32::consts::PI / 180.;
+    let around_x = |v: DVec3, a: f32| {
+        let (c, s) = (f64::from(a.cos()), f64::from(a.sin()));
+        DVec3::new(v.x, v.y * c + v.z * s, v.z * c - v.y * s)
+    };
+    let around_y = |v: DVec3, a: f32| {
+        let (c, s) = (f64::from(a.cos()), f64::from(a.sin()));
+        DVec3::new(v.x * c + v.z * s, v.y, v.z * c - v.x * s)
+    };
+    let lift = (swing.sqrt() * std::f32::consts::PI).sin();
+    let mut hand = DVec3::new(-0.5, 0.03, 0.8);
+    hand = around_x(hand, -pitch * rad);
+    hand = around_y(hand, -yaw * rad);
+    hand = around_y(hand, lift * 0.5);
+    hand = around_x(hand, -lift * 0.7);
+    let mut start = eyes + hand;
+    if third_person {
+        let (s, c) = (f64::from(body_yaw.sin()), f64::from(body_yaw.cos()));
+        start = DVec3::new(
+            eyes.x - c * 0.35 - s * 0.85,
+            eyes.y - 0.45,
+            eyes.z - s * 0.35 + c * 0.85,
+        );
+    }
+    let d = (start - (hook + DVec3::Y * 0.25)).as_vec3().as_dvec3();
+    let point = |i: u32| {
+        let f = f64::from(i as f32 / 16.);
+        hook + DVec3::new(d.x * f, d.y * (f * f + f) * 0.5 + 0.25, d.z * f)
+    };
+    for i in 0..16 {
+        let (a, b) = (point(i).as_vec3(), point(i + 1).as_vec3());
+        let base = m.vertices.len() as u32;
+        for (p, other, side) in [(a, b, -0.5), (a, b, 0.5), (b, a, -0.5), (b, a, 0.5)] {
+            m.vertices.push(Vertex {
+                #[cfg(debug_assertions)]
+                prism: Default::default(),
+                position: p.to_array(),
+                uv: [side, 1.],
+                tint: (other - p).to_array(),
+                shade: 1.,
+                mode: 10.,
+                tile: 0,
+                position_low: [0.; 3],
+            });
+        }
+        m.indices
+            .extend([0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|i| base + i));
+    }
+}
+
+// RenderGlobal.drawSelectionBox: 2-pixel GL lines. Each edge is a quad whose vertices
+// carry the other endpoint in `tint` and a side in `uv.x`; vs_terrain widens it on screen.
+fn outline(m: &mut Mesh, b: BoundingBox) {
+    for axis in 0..3 {
+        let a = (axis + 1) % 3;
+        let c = (axis + 2) % 3;
+        for x in [b.min[a], b.max[a]] {
+            for z in [b.min[c], b.max[c]] {
+                let mut start = b.min;
+                start[a] = x;
+                start[c] = z;
+                let mut end = start;
+                end[axis] = b.max[axis];
+                let (start, end) = (start.as_vec3(), end.as_vec3());
+                let base = m.vertices.len() as u32;
+                for (p, other, side) in [
+                    (start, end, -1.),
+                    (start, end, 1.),
+                    (end, start, -1.),
+                    (end, start, 1.),
+                ] {
+                    m.vertices.push(Vertex {
+                        #[cfg(debug_assertions)]
+                        prism: Default::default(),
+                        position: p.to_array(),
+                        uv: [side, 0.],
+                        tint: (other - p).to_array(),
+                        shade: 1.,
+                        mode: 10.,
+                        tile: 0,
+                        position_low: [0.; 3],
+                    });
+                }
+                // Screen-space winding depends on the view, so emit both.
+                m.indices
+                    .extend([0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|i| base + i));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

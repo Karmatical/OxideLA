@@ -1,0 +1,22 @@
+[workspace]
+members = ["crates/oxide-client"]
+exclude = ["upstream/mc173", "upstream/horizon", "upstream/RetroMCP-Java", "vendor/wgpu-hal"]
+resolver = "2"
+
+# wgpu-hal 30.0.1 with NVIDIA's EGL window configs treated as presentable, so the
+# OpenGL backend works on Linux with the proprietary driver. See vendor/wgpu-hal/OXIDE_PATCH.md.
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }
+
+[workspace.package]
+version = "1.1.0"
+edition = "2024"
+publish = false
+
+# Keep debug assertions, symbols and the shader testing UI while optimizing the
+# CPU-heavy meshing, world updates and frame preparation used during playtesting.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

@@ -1,0 +1,149 @@
+[ ] Resolve the complete active pack configuration. Finish profiles/options, conditional programs, shader constants, custom uniform expressions, dimension variants and fallbacks. Establish explicit Beta mappings and version macros.
+    [x] Fix CLI/profile true/false overrides for bool constants and numeric boolean property conditions.
+    [x] Join continued screen/profile lines when discovering advertised source options.
+    [x] Keep disabled options from inheriting host definitions; use the filtered shader environment in preview, plan and explicit import.
+    [x] Inventory root and dimension directories separately without hiding root stages behind world0 overrides; preserve root world0 condition scope.
+    [x] Resolve active recognized loader constants through includes and macro conditions, including /* const ... */ declarations, with original file/line provenance. Expose typed scalar values and symbolic formats in pack-plan; evaluate bounded scalar arithmetic and references to earlier loader constants.
+    [x] Discover wildcard screen options while excluding ordinary include guards and unused valueless library definitions.
+    [x] Resolve source option defaults through active stage includes and macro conditions; ignore inactive conflicting declarations and re-evaluate branch activity after overrides. Bound aggregate discovery work and omit shader bodies from discovery preprocessing.
+    [x] Validate boolean/int/float option values and advertised menus, including GLSL numeric literals. Preserve shipped defaults omitted from menus (Solas END_DISK_HEIGHT) and conflicting stage-local defaults (SEUS PARALLAX). Reject unknown and ambiguous explicit overrides.
+    [x] Resolve function-like macros in #if and #elif across option discovery, include loading, pack inspection and Naga compilation. The CHOOSE(MC_VERSION) reproduction now reports COUNT=2 at the Beta version.
+    [x] Discover and validate continued #define options and multiline scalar const options, preserving physical line numbers when applying edits.
+    [x] Recompute branch defaults when profile or explicit overrides change activity. Resolve conditional inherited profiles and detect non-converging selections. Evaluate program conditions with their property-local macros and recognize Solas's extra dot in program.world0/deferred..enabled.
+    [x] Inspect macro-generated loader constant declarations with source provenance. Resolve vec2, vec4 and ivec3 constructors plus selected numeric functions. Recognize legacy color-buffer and shadow-sampler constant aliases and report conflicting aliases or redeclarations within a stage.
+    [x] Discover active single-line macro invocations that expand to one annotated top-level scalar option. Apply profile and explicit choices at the invocation line, preserve its location, and reject incompatible expansions across shared stages.
+    [x] Resolve OptiFine's SHADOWRES, SHADOWFOV, SHADOWHPL, WETNESSHL, DRYNESSHL and GAUX4FORMAT fragment comment settings. Use the last active draw-buffer comment in expanded source order.
+    [x] Extend loader constant evaluation with integer shifts/bitwise operations and selected numeric functions. Report canonical pack constants by program directory, including agreement, conflicting values, and blocked fragment stages. Per-pass mipmap and compute dispatch settings stay stage-local.
+    [x] Verify source-level Overworld and Nether dimension selection and the geometry fallback chain with missing, incomplete and disabled stages.
+    [x] Resolve annotated multiline scalar macro invocations and preserve their source locations. Apply unqualified program conditions to root sources as well as dimension-scoped conditions when root supplies the program.
+    [x] Report pack constant winners and their provenance in Iris fragment scan order. Resolve shadow property overrides for enablement, culling and draw categories.
+    [x] Parse and evaluate the active Solas custom uniforms with typed fixture inputs at MC_VERSION=10703, including forward dependencies, short-circuit conditions and per-call smoothing.
+    [x] Apply ZIP profiles, option overrides, conditional program enablement, draw routing and per-pass mipmaps in Oxide's image preview. Verify root and Nether program selection and stale job rejection on Vulkan.
+    [ ] Apply the remaining render and shadow directives in Oxide and verify geometry fallback on a rendered pack scene.
+    [ ] Supply real Beta inputs for the custom uniforms and complete the material, biome, entity and item mappings. Keep MC_VERSION=10703 and unsupported integration macros absent.
+
+[ ] Compile and link all required shader stages. Extend Prism beyond its restricted fullscreen interface to support Solas’s terrain, entity, shadow and composite programs: legacy attributes/built-ins, stage interfaces, texture matrices, multiple samplers, shadow samplers and multiple outputs. Preprocessing alone does not establish this support.
+    [x] Compile and link all 65 enabled conventional Solas vertex/fragment pairs in both default and HIGH in the root, Nether and End source directories using explicit host and attachment manifests. Validate WGSL export for each pair.
+    [x] Resolve default, LOW and MEDIUM settings for SEUS V11 at MC_VERSION=10703.
+    [x] Lower literal shadow comparison LODs, including SEUS composite1's mip 0 and mip 4 requests. Export stage visibility, texture/sampler slots and the additional mip view in pack-import.
+    [x] Import all 32 default SEUS V11 pairs and create their render pipelines and bind groups on Oxide's Vulkan device with explicit host interfaces and attachment formats.
+    [x] Convert OpenGL clip depth and offscreen Y orientation. Apply an explicit fragment alpha cutoff for legacy fixed-function cutouts.
+    [x] Load SEUS V11 as a visible debug preview using the selected final shader's tone curve over Oxide's native scene.
+    [x] Link the selected SEUS V11 terrain, shadow, composite and final programs from the ZIP in Oxide. Bind real comparison depth and raw depth, including the base-only implicit comparison view and reflected explicit mips.
+    [ ] Link and execute the remaining geometry and resource contracts for the complete selected pack.
+
+[ ] Supply complete geometry and material data. Extend Oxide’s meshes with normals, tangents, separate block/sky light, AO, material IDs, texture/geometry midpoints and expected atlas coordinates. Map Beta block IDs/metadata, entities and items into Solas’s material categories. Avoid applying vanilla baked lighting twice.
+
+[ ] Provide the complete host uniform set for live packs.
+    [x] Supply current and previous camera/view/projection state, inverse and shadow matrices, clip planes, time, celestial positions, rain, wetness, eye brightness, camera fluid and held-block light to the SEUS terrain chain.
+    [ ] Bind evaluated Solas custom uniforms, remaining frame uniforms, and complete Beta world and material inputs.
+
+[ ] Build the complete render target system for Solas.
+    [x] Allocate SEUS terrain MRTs, versioned composite color attachments, two camera depth views, and opaque/raw and comparison shadow depth with two color maps. Generate the supported mips and rebuild the targets for viewport resize.
+    [ ] Support Solas's remaining formats, sizes, clear rules, temporal attachments and exact compatibility requirements.
+
+[ ] Run Solas programs on actual scene geometry. Route terrain, cutouts, entities, block entities, particles, water, sky, weather and hands through their appropriate programs, in the correct order around deferred/composite passes. Apply each program’s blend, alpha-test, depth and culling state. Keep HUD rendering afterward.
+
+[ ] Implement real shadow-map rendering. Draw shadow-casting scene geometry from the light’s viewpoint using Solas’s shadow program, projection, resolution and distance. Supply opaque/translucent depth and color maps, filtering and material behavior. Reconcile Solas’s expected depth conventions with Oxide’s reversed depth. Oxide’s existing projected entity shadows cannot supply these maps.
+    [x] In a Vulkan fixture, draw a Beta stone block with SEUS V11's shadow program into real depth and two color targets. Verify both color writes, GL clip conversion, alpha cutouts, and depth comparisons at the base and mip 4.
+    [x] Submit opaque and cutout terrain to SEUS V11's shadow targets in gameplay. Use the selected resolution, shadow distance, interval, sun path, terrain draw setting and reflected sampler bindings.
+    [x] Preserve opaque shadow depth before submitting the translucent chunk batch. Generate comparison mips after the translucent draw. SEUS V11 excludes water and ice in its shader.
+    [ ] Add entities, block entities and players, and verify remaining shadow culling and projection directives.
+
+[ ] Execute the complete lighting/deferred chain. Connect the geometry buffers, material data, depth, shadow maps and environment uniforms to Solas’s lighting passes. Implement the active supporting effects and transparency composition required by the selected profile.
+    [x] Feed SEUS V11 composite1 with the terrain caster's comparison depth, raw R32Float shadow depth and two shadow colors. Verify reduced sunlight on a controlled receiver with the real shader on Vulkan.
+    [x] Replace the fixture receiver with live Beta terrain and water G-buffers. Retain opaque depth and copy scene depth after water. Run composite through composite3 and the full final pass with distinct read and write versions, mipmaps and live frame inputs.
+    [ ] Run the same chain with complete draw categories, pack resources and full uniform support.
+
+[ ] Connect the entire bloom chain. Supply the correctly lit HDR scene, execute composite13’s bloom calculation, then composite14’s bloom combination and tone mapping, followed by the remaining active passes—including composite15—before final. Support their multiple inputs/outputs and depth dependencies. Running composite13 alone cannot produce visible bloom.
+
+[ ] Load all consumed pack resources. Bind noise/custom textures, material maps and sampler settings. Provide documented defaults where Beta’s resources lack normal/specular maps.
+
+[ ] Implement temporal state. Maintain previous-frame transforms and persistent image/history buffers required by the active effects. Reset them on resize, teleport, world/dimension changes, pack reload and device recovery.
+
+[ ] Add voxel lighting for full advanced lighting support. Implement integer voxel storage, persistent 3D flood-fill images, shadow-stage image writes, shadowcomp compute dispatch and synchronization. Validate camera-grid movement and volume boundaries. Solas disables this path under Beta’s version macros; enabling it requires a deliberate compatibility implementation, not simply increasing the reported Minecraft version.
+
+[ ] Make installation and execution robust. Validate required GPU features/formats and memory budgets, cache resources, handle resize/device recovery, and retain the previous renderer when compilation or allocation fails. Measure CPU time, GPU pass time and VRAM.
+
+[ ] Verify visual correctness against Solas. Compare matching pack/settings captures against Iris or OptiFine, inspecting intermediate attachments as well as final output. Cover daylight/night, caves, emissive blocks, moving shadows, rain, water, transparency, entities, camera movement, Nether and history resets.
+
+Next SEUS V11 gameplay work
+
+[x] Resolve and build the terrain, shadow, composite and final subset of the selected ZIP on Oxide's device. Consume reflected bindings and active attachment formats. Install successful candidates atomically.
+[x] Draw loaded opaque and cutout chunks into the SEUS G-buffers and shadow map. Supply Beta atlas and material inputs, split block/sky light and live camera and light transforms. Run composite through composite3 and full final before the HUD.
+[x] Verify in Oxide's Vulkan gameplay renderer that the shadow pass reduces composite1 sunlight on a streamed chunk. Verify different sun angles, night, and odd-size resize. Preserve exposure while the eye chunk loads.
+[x] Run the pack's gbuffers_water pass on streamed water with separate opaque and translucent camera and shadow depth. Verify that rejected and accepted shadow materials leave the expected maps.
+[x] Render the Nether LOW program set on the fixture, honor the disabled composite3, and preserve the Overworld pipeline on an oversized replacement attempt.
+[ ] Verify representative ice and glass materials and remaining blend, alpha, depth and culling rules against a reference capture.
+[x] Restore the native first-person arm and held-item draw after SEUS final and before the HUD.
+[x] Filter SEUS's packed bloom tiles at their base level for the final shader's bicubic reconstruction. Keep the crepuscular-ray chain active.
+[x] Restore native mob meshes and animated block-breaking cracks in terrain mode. Test occlusion against opaque blocks.
+[x] Submit compatible entity meshes, lighting and opaque depth before water. Verify the squid is shaded through the intact water surface.
+[ ] Add pack-specific entity and block entity programs, entity shadow casting, particles, sky geometry, weather and pack-lit hands. Verify dimension/program fallback with real scenes and complete Beta material mappings.
+[ ] Complete pack resources, history resets, shadow sampling acceptance and matching Iris/OptiFine comparisons. Measure VRAM and CPU/GPU pass time on a representative world.
+
+Progress/validation - 2026-11-21:
+Implementation changes are in the sibling Prism workspace (prism-minecraft and prism-cli). Oxide runtime code and the existing in-progress shader changes were preserved.
+Solas default and HIGH at MC_VERSION=10703: 145 stage entries, 142 preprocessed and 3 disabled, zero inspection blockers; 776 recognized loader-constant declarations (24 distinct names), all resolved. This is source/configuration evidence, not full compilation or pack rendering.
+Prism workspace/all-target tests: 60 passed, 4 ignored; workspace format and all-feature strict Clippy passed. Oxide CPU workspace: 438 passed, 89 ignored; native preview GPU tests: 3 passed. Full renderer GPU suite: 58 passed, 2 failed (the previously documented entity_lighting_captures and nameplates_keep_depth_against_clouds failures). Oxide format and strict Clippy remain blocked by untouched formatting/lint debt.
+Logs: Rust173/.local/prism-todo/ and Prism/.local/prism-todo-*.log; local Solas reports: Prism/.local/prism-todo/. No full-pack reference comparison or visible Solas lighting/shadow/bloom implementation is claimed.
+
+Validation follow-up - 2026-11-21:
+Prism workspace/all-target tests: 66 passed, 4 ignored; workspace format and all-feature strict Clippy passed. The focused shaderpack module has 36 passing tests, including six added option regressions; explicit-import CLI coverage now checks that invalid menu choices publish no artifacts.
+Solas default and HIGH at MC_VERSION=10703 still resolve 396 options and 145 stage entries: 142 preprocessed, 3 disabled, zero inspection blockers, 776 resolved loader-constant declarations across 24 names. No integration capability macros were added. This is source/configuration evidence, not shader linking, full-pack execution or visual acceptance.
+Oxide checks were rerun: CPU workspace 438 passed, 89 ignored; full renderer GPU suite 58 passed and the same two previously recorded failures (entity_lighting_captures and nameplates_keep_depth_against_clouds). Format/strict Clippy still report untouched existing debt. Oxide runtime files were not edited in this follow-up.
+Logs and local reports: Rust173/.local/prism-todo-session/ and Prism/.local/prism-todo-session/. The original function-like #if reproduction is retained there.
+
+
+Configuration follow-up - 2026-11-21:
+Prism workspace/all-target tests passed 70 tests. The four ignored Vulkan/DXC tests passed when run explicitly, and the vendored preprocessor passed its 35 upstream tests. Prism format and all-feature strict Clippy passed.
+Solas default and HIGH at MC_VERSION=10703 each resolve 396 options, 142 preprocessed stages, 3 disabled stages and 776 loader constant declarations across 24 names, with zero inspection blockers. Both report the Overworld deferred condition as SSAO. With SSAO=false, deferred is disabled in all three Solas dimensions and the plan reports 136 preprocessed and 9 disabled stages. These runs verify source configuration. Full pack linking, renderer execution and visual comparison remain open.
+Reports and logs are in Prism/.local/prism-todo-current/ and Rust173/.local/prism-todo-current/.
+Oxide renderer follow-up: all 60 GPU tests passed, including the entity capture and nameplate cloud-depth tests. The entity test uses a fixed sky during pixel comparisons, and the nameplate fixture uses glyphs present in the preview font. The CPU suite passed 438 tests with 89 ignored. The format and strict Clippy checks report the same existing issues as the baseline.
+
+Loader configuration follow-up - 2026-11-21:
+Prism workspace/all-target tests passed 76 tests. The four ignored Vulkan/DXC tests also passed when run explicitly. Workspace formatting and all-feature strict Clippy passed. Oxide CPU workspace passed 438 tests with 89 ignored, and all 60 renderer GPU tests passed. Oxide formatting and strict Clippy still report existing issues.
+At MC_VERSION=10703, the local Solas default and HIGH plans both resolve 396 options and 776 loader-constant declarations across 24 names. Each contains 142 preprocessed stages, 3 disabled stages and zero inspection blockers. The root, world-1 and world1 inventories each report 21 pack constants with agreement across contributing fragment stages. SSAO=false disables deferred in all three directories, giving 136 preprocessed and 9 disabled stages with zero blockers.
+Prism logs and local pack reports are in Prism/.local/prism-todo-directives/. Oxide logs are in Rust173/.local/prism-todo-directives/. Remaining configuration work includes exact cross-fragment precedence, renderer wiring, custom uniforms and Beta compatibility mappings. Full shader-stage compilation, linking and visual acceptance remain open.
+
+
+Loader and shader-stage follow-up - 2026-11-21:
+Prism source plans at MC_VERSION=10703 retain 396 options, 142 preprocessed stages and 3 disabled stages for Solas default and HIGH. SSAO=false gives 136 preprocessed and 9 disabled stages. Each plan reports 21 pack constant winners per source directory and Solas's reversed shadow culling. A local smoke test evaluated all 13 active custom uniforms with fixture inputs.
+Default and HIGH offline imports each compiled and linked 65 conventional program pairs and exported WGSL with explicit host interfaces and attachment contracts. This includes terrain, entities, shadow, deferred, composite13 through composite15 and final. The six Distant Horizons pairs require their own integration. Depth and shadow textures in these offline manifests use stand-in attachment contracts. Oxide still needs live bindings, pass routing and visual checks.
+Prism workspace tests passed 83 tests, plus all 4 Vulkan/DXC tests run explicitly. Workspace formatting and strict all-feature Clippy passed. Oxide passed 438 workspace tests and all 60 renderer GPU tests. Oxide formatting and strict Clippy still report existing failures. Logs and local Solas reports are in each workspace's .local/prism-todo-precedence/ directory.
+
+Live preview and SEUS V11 follow-up - 2026-11-21:
+Oxide's debug ZIP loader now selects the live Beta dimension and reads per-pack .zip.options files. The Vulkan fixture rendered root and Nether shaders, verified profile and override precedence, and confirmed native fallback while the new dimension's shader was loading. Prism's preview now resolves legacy color aliases and the bound input's active mipmap setting. Unused uniform declarations no longer require host resources.
+SEUS V11 default and MEDIUM preprocessed all 64 stages. LOW preprocessed 60 and disabled four. All retained 31 shared options and preserved PARALLAX's stage-local defaults. The explicit importer linked and exported WGSL for 30 of 32 default pairs, covering terrain, entities, shadows and final. The remaining composite1 pair in each directory requests shadow2DLod. The complete SEUS effect still requires the world pipeline and full final vertex and fragment bindings.
+Prism passed 86 workspace tests and all four Vulkan/DXC tests. Its formatting and strict all-feature Clippy passed. Oxide passed 438 workspace tests, 60 renderer GPU tests, three focused preview GPU tests, and release test compilation. Oxide's workspace formatting and strict Clippy still report existing issues. Logs and reports are in each workspace's .local/prism-todo-live/ directory. The game packs and generated WGSL stay local.
+
+SEUS V11 tone-mapping preview - 2026-11-21:
+The local ZIP loaded through Oxide's debug loader on Vulkan. Its tone curve changed 63,615 of 64,000 Overworld pixels and 63,834 of 64,000 pixels with the Nether program selected. Turning the preview off restored the exact native pixels, and resizing succeeded. The preview uses fixed exposure with the native scene. The full final shader and world effects remain open. Evidence is in .local/seus-tonemap/ and .local/screenshots/prism/.
+
+
+SEUS V11 shadow and lighting fixture - 2026-11-21:
+At MC_VERSION=10703, default and MEDIUM each import 32 linked pairs and LOW imports all 30 enabled pairs. All 188 WGSL stages pass standalone validation. The Vulkan fixture builds all 32 default pipelines and creates their real bind groups, including per-level Depth32Float views for composite1.
+The shadow fixture draws one meshed Beta stone block at 64×64, tests GL clip orientation and both color outputs, and validates alpha rejection against a transparent atlas. Its GPU-generated depth mips are sampled at levels 0 and 4. The same map and its R32Float copy drive the pack's composite1 shading for a fixed receiver plane. The Vulkan readback measured 94 caster pixels at the base level, 512 pixels at mip 4 and 4 receiver pixels with reduced sunlight. Implicit comparisons bind the base-only view so the shader samples mip 0 when the pack has no shadowtex0 mipmap directive.
+The fixture supplies fixed projection, lighting uniforms and receiver G-buffer values. The in-game ZIP path still presents the tone-mapping preview. Remaining SEUS gameplay work is listed above. Logs are in Rust173/.local/prism-seus-lighting/ and Prism/.local/prism-seus-lighting/. Local packs and converted sources stay outside the tracked tree.
+Validation: Oxide passed 438 workspace tests, all 60 renderer GPU tests, four preview GPU tests and both SEUS fixtures. Release test compilation passed. Oxide workspace formatting and strict Clippy still report the existing baseline issues. Prism passed 88 workspace tests and four separately enabled Vulkan/DXC tests, plus formatting and strict all-feature Clippy.
+
+
+SEUS V11 terrain gameplay - 2026-11-21:
+The opt-in terrain_pipeline setting loads a local SEUS V11 ZIP through Oxide's shader menu. Oxide executes the pack's shadow, terrain, water, enabled composites, and full final with loaded chunk meshes on its Vulkan device. The Overworld fixture ran with a 1024 shadow-resolution override. The Nether fixture ran the LOW profile and skipped composite3. Failed oversized installation kept the previous pipeline.
+The readback measured 684 pixels with reduced composite1 sunlight from terrain shadows and 1,224 pixels with separate opaque and scene camera depths after water. SEUS excludes water and ice in its shadow shader. A test-only shadow-eligible material submitted through the translucent batch produced 3,270 changed texels in the comparison map while the opaque shadow depth stayed available.
+The fixture also checked afternoon and night, missing-eye-chunk exposure, native fallback during a dimension change, odd-size resize, and exact restoration of the native frame. Logs and captures are in .local/prism-gameplay/. These are Vulkan renderer checks on a controlled chunk scene. Matching Iris and OptiFine captures, additional draw categories, and full Solas support remain open.
+Validation: 438 workspace tests passed with 93 ignored. All 60 native renderer GPU tests, all four shader preview GPU tests, and all three SEUS GPU tests passed when run explicitly. Release test compilation passed. Workspace formatting and strict Clippy still report existing debt. The new Prism modules pass targeted formatting and strict Clippy reports the same 33 baseline errors.
+
+SEUS V11 first-person and sunset follow-up - 2026-11-21
+Oxide draws its native hand and held-item pass after the SEUS final image and before the HUD. The Vulkan fixture detected 2,349 bare-arm pixels and 4,573 held-sprite pixels, and verified third-person omission. The pack's own hand lighting remains open.
+The sunset fixture reproduced the square halo with nearest-filtered bloom taps. Bilinear base-level sampling removed the visible squares and reduced the squared luminance-difference sum in the measured fog region from 5,074 to 3,482. The crepuscular-ray stages stay active. Captures are in .local/prism-gameplay/seus-sunset-nearest.png and seus-sunset-filtered.png. Validation logs are in .local/prism-view-effects/.
+
+
+Prism mobs and block-breaking cracks - 2026-11-21
+Oxide draws native entity meshes and the current crack stage after pack final and before the first-person view model. The depth transfer converts the pack's opaque terrain depth to native reversed Z and flips the offscreen rows. The Prism crack draw offsets coplanar geometry enough to cover depth conversion rounding.
+The Vulkan fixture detected 1,791 pig pixels and 210 crack pixels, checked early and late crack stages and clearing, and showed exact opaque occlusion of both test draws behind the pillar. Captures are in .local/prism-gameplay/ and logs in .local/prism-world-additions/.
+
+
+SEUS V11 submerged entities and terrain performance - 2026-11-21
+The entity bridge draws native skins into the compatible opaque scene buffers before the pack takes its opaque depth snapshot and draws water. The Vulkan fixture found 221 pixels with new squid depth behind the unchanged water surface. The full final image changed with the squid present, while terrain continued to hide entities behind an opaque pillar.
+Oxide reuses near-to-far terrain submission and uses a fixed four-sample box for exact 2× mip reductions. The controlled 1280×800 median fell from 4.647 ms to 4.455 ms after those changes. Frames with entities and no cracks also skip the native depth restore. Measurements and verification are in .local/prism-entity-water/. Full-world frame profiling is still open.

@@ -1,0 +1,681 @@
+//! Fixed 20 Hz player movement. Scalar constants follow the local Beta client
+//! bytecode; static block shapes are owned by Oxide.
+use crate::{block, geometry::BoundingBox, movement_environment as environment};
+use glam::{DVec3, IVec3};
+
+use crate::terrain::Terrain;
+
+pub const TICK: f64 = 0.05;
+pub const EYE_HEIGHT: f64 = 1.62;
+// EntityPlayer's position includes yOffset, then isInsideOfMaterial adds
+// getEyeHeight() (0.12F). Beta's material probe is above the render camera.
+pub const MATERIAL_EYE_HEIGHT: f64 = 1.62_f32 as f64 + 0.12_f32 as f64;
+const HALF_WIDTH: f64 = 0.6_f32 as f64 * 0.5;
+const HEIGHT: f64 = 1.8_f32 as f64;
+
+#[derive(Clone, Copy, Default)]
+pub struct Input {
+    pub forward: f32,
+    pub strafe: f32,
+    pub jump: bool,
+    pub sneak: bool,
+}
+
+/// SinglePlayerCommands' changes to EntityPlayerSP's movement, in native singleplayer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cheats {
+    /// setjump's gravity: jump() gives 0.42 times it when above 1.
+    pub jump: f64,
+    /// setspeed: moveFlying pushes this many times harder when above 1.
+    pub speed: f64,
+    /// fly, and /flymode standard, which doesn't climb looking up.
+    pub fly: bool,
+    pub standard_fly: bool,
+    /// Entity.stepHeight: longerlegs makes it a whole block.
+    pub step: f32,
+    /// watermovement: off, handleWaterMovement and handleLavaMovement say no.
+    pub fluids: bool,
+    /// The view's pitch, which flying forward climbs or dives by.
+    pub pitch: f32,
+}
+
+impl Default for Cheats {
+    fn default() -> Self {
+        Self {
+            jump: 1.,
+            speed: 1.,
+            fly: false,
+            standard_fly: false,
+            step: 0.5,
+            fluids: true,
+            pitch: 0.,
+        }
+    }
+}
+
+impl Cheats {
+    /// EntityPlayerSP.jump.
+    fn jump(self) -> f64 {
+        if self.jump > 1. {
+            0.4199999868869782 * self.jump
+        } else {
+            0.41999998688697815
+        }
+    }
+}
+
+pub struct Player {
+    pub feet: DVec3,
+    /// A dead singleplayer body, which moves in EntityPlayer.onDeath's 0.2 block box.
+    pub dead: bool,
+    pub flight_speed: Option<u16>,
+    previous: DVec3,
+    pub velocity: DVec3,
+    pub on_ground: bool,
+    pub waiting_for_chunks: bool,
+    pub air: i16,
+    pub submerged: bool,
+    in_web: bool,
+    accumulator: f64,
+    walked: f32,
+    previous_walked: f32,
+    /// Entity.ySize after the last two moves: how far posY, the eyes, dips below 1.62 up
+    /// (0.08 sneaking, more just after stepping up part of a block).
+    previous_y_size: f32,
+    pub y_size: f32,
+    next_step: u32,
+    pub fall_distance: f32,
+    was_in_water: Option<bool>,
+    sound_random: crate::biome::JavaRandom,
+    pub sounds: Vec<crate::sound_rules::Sound>,
+    pub water_entries: Vec<crate::visual_effects::WaterEntry>,
+    /// Damage from drowning (false) and falls (true) since the last look, for native
+    /// singleplayer (EntityLiving.onEntityUpdate's air and EntityLiving.fall).
+    pub harm: Vec<(i32, bool)>,
+    /// Boats' boxes, which World.getCollidingBoundingBoxes counts as solid.
+    pub vehicles: Vec<BoundingBox>,
+    camera_yaw: f32,
+    previous_camera_yaw: f32,
+    camera_pitch: f32,
+    previous_camera_pitch: f32,
+    /// EntityPlayerSP.inPortal, and prevTimeInPortal and timeInPortal: how far into a portal's
+    /// tint and wobble the player is. The sound of stepping into one is left in
+    /// `portal_trigger`.
+    in_portal: bool,
+    pub portal_time: (f32, f32),
+    pub portal_trigger: Option<crate::sound_rules::Sound>,
+    /// Set on a tick spent in a portal, which closes the open screen.
+    pub portal_closes: bool,
+    pub cheats: Cheats,
+    /// Alpha 1.2.6's movement: steps that never settle back down, ladders that reach one
+    /// block higher, and fluids felt across the whole width.
+    pub alpha: bool,
+}
+
+pub fn body(feet: DVec3) -> BoundingBox {
+    BoundingBox {
+        min: feet - DVec3::new(HALF_WIDTH, 0., HALF_WIDTH),
+        max: feet + DVec3::new(HALF_WIDTH, HEIGHT, HALF_WIDTH),
+    }
+}
+
+pub(crate) fn clip(
+    mut bb: BoundingBox,
+    delta: DVec3,
+    boxes: &[BoundingBox],
+) -> (BoundingBox, DVec3) {
+    let mut moved = delta;
+    for obstacle in boxes {
+        moved.y = obstacle.calc_y_delta(bb, moved.y);
+    }
+    bb = bb.offset(DVec3::Y * moved.y);
+    for obstacle in boxes {
+        moved.x = obstacle.calc_x_delta(bb, moved.x);
+    }
+    bb = bb.offset(DVec3::X * moved.x);
+    for obstacle in boxes {
+        moved.z = obstacle.calc_z_delta(bb, moved.z);
+    }
+    (bb.offset(DVec3::Z * moved.z), moved)
+}
+
+impl Player {
+    pub fn new(feet: DVec3) -> Self {
+        Self {
+            feet,
+            dead: false,
+            flight_speed: None,
+            previous: feet,
+            velocity: DVec3::ZERO,
+            on_ground: false,
+            waiting_for_chunks: false,
+            air: 300,
+            submerged: false,
+            in_web: false,
+            accumulator: 0.,
+            walked: 0.,
+            previous_walked: 0.,
+            previous_y_size: 0.,
+            y_size: 0.,
+            next_step: 1,
+            fall_distance: 0.,
+            harm: Vec::new(),
+            vehicles: Vec::new(),
+            was_in_water: None,
+            sound_random: crate::biome::JavaRandom::new(173),
+            sounds: Vec::new(),
+            water_entries: Vec::new(),
+            camera_yaw: 0.,
+            previous_camera_yaw: 0.,
+            camera_pitch: 0.,
+            previous_camera_pitch: 0.,
+            in_portal: false,
+            portal_time: (0., 0.),
+            portal_trigger: None,
+            portal_closes: false,
+            cheats: Cheats::default(),
+            alpha: false,
+        }
+    }
+
+    /// A portal timer between the last two ticks, at this frame.
+    pub fn portal(&self, time: (f32, f32)) -> f32 {
+        let alpha = (self.accumulator / TICK).clamp(0., 1.) as f32;
+        time.0 + (time.1 - time.0) * alpha
+    }
+
+    pub fn teleport(&mut self, feet: DVec3) {
+        self.feet = feet;
+        self.previous = feet;
+        (self.previous_y_size, self.y_size) = (0., 0.);
+        self.velocity = DVec3::ZERO;
+        self.on_ground = false;
+        self.waiting_for_chunks = false;
+        self.in_web = false;
+        self.accumulator = 0.;
+        self.walked = 0.;
+        self.previous_walked = 0.;
+        self.next_step = 1;
+        self.fall_distance = 0.;
+        self.was_in_water = None;
+        self.sounds.clear();
+        self.water_entries.clear();
+        self.camera_yaw = 0.;
+        self.previous_camera_yaw = 0.;
+        self.camera_pitch = 0.;
+        self.previous_camera_pitch = 0.;
+    }
+
+    /// A moving block carried the player (already clipped by the world).
+    pub fn shove(&mut self, moved: DVec3) {
+        self.feet += moved;
+    }
+
+    /// The eyes' ySize dip, between the last two ticks.
+    pub fn eye_dip(&self) -> f32 {
+        let alpha = (self.accumulator / TICK).clamp(0., 1.) as f32;
+        self.previous_y_size + (self.y_size - self.previous_y_size) * alpha
+    }
+
+    pub fn eye(&self) -> DVec3 {
+        self.previous
+            .lerp(self.feet, (self.accumulator / TICK).clamp(0., 1.))
+            + DVec3::Y * EYE_HEIGHT
+    }
+
+    pub fn view_bobbing(&self) -> glam::Mat4 {
+        let alpha = (self.accumulator / TICK).clamp(0., 1.) as f32;
+        let phase = -(self.walked + (self.walked - self.previous_walked) * alpha);
+        let amount =
+            self.previous_camera_yaw + (self.camera_yaw - self.previous_camera_yaw) * alpha;
+        let pitch =
+            self.previous_camera_pitch + (self.camera_pitch - self.previous_camera_pitch) * alpha;
+        let sin = crate::entities::animation_sin(phase * std::f32::consts::PI);
+        let cos = crate::entities::animation_cos(phase * std::f32::consts::PI);
+        glam::Mat4::from_translation(glam::Vec3::new(sin * amount * 0.5, -cos.abs() * amount, 0.))
+            * glam::Mat4::from_rotation_z((sin * amount * 3.).to_radians())
+            * glam::Mat4::from_rotation_x(
+                (crate::entities::animation_cos(phase * std::f32::consts::PI - 0.2).abs()
+                    * amount
+                    * 5.)
+                    .to_radians(),
+            )
+            * glam::Mat4::from_rotation_x(pitch.to_radians())
+    }
+
+    pub fn advance(&mut self, seconds: f64, terrain: &Terrain, input: Input, yaw: f32) {
+        self.accumulator += seconds.clamp(0., 0.25);
+        while self.accumulator + 1e-12 >= TICK {
+            self.previous = self.feet;
+            self.previous_y_size = self.y_size;
+            self.tick(terrain, input, yaw);
+            self.accumulator = (self.accumulator - TICK).max(0.);
+        }
+    }
+
+    /// EntityLiving.isOnLadder, which in Alpha also counts a ladder at head height.
+    fn on_ladder(&self, terrain: &Terrain) -> bool {
+        environment::on_ladder(terrain, self.feet)
+            || self.alpha && environment::on_ladder(terrain, self.feet + DVec3::Y)
+    }
+
+    fn colliders(&self, terrain: &Terrain, bb: BoundingBox) -> Vec<BoundingBox> {
+        let min = bb.min.floor().as_ivec3() - IVec3::Y;
+        let max = (bb.max + DVec3::ONE).floor().as_ivec3();
+        let mut boxes = Vec::new();
+        for x in min.x..max.x {
+            for z in min.z..max.z {
+                for y in min.y.max(0)..max.y.min(128) {
+                    let pos = IVec3::new(x, y, z);
+                    boxes.extend(terrain.collision(pos));
+                }
+            }
+        }
+        boxes.extend(self.vehicles.iter().copied().filter(|b| b.intersects(bb)));
+        boxes
+    }
+
+    fn supported(&self, terrain: &Terrain, bb: BoundingBox) -> bool {
+        self.colliders(terrain, bb).iter().any(|b| b.intersects(bb))
+    }
+
+    /// Whether the last tick was spent in a portal: its timer rose, or is full.
+    pub fn in_portal(&self) -> bool {
+        self.portal_time.1 > self.portal_time.0 || self.portal_time.1 >= 1.
+    }
+
+    fn tick(&mut self, terrain: &Terrain, input: Input, yaw: f32) {
+        self.previous_walked = self.walked;
+        self.previous_camera_yaw = self.camera_yaw;
+        self.previous_camera_pitch = self.camera_pitch;
+        // EntityPlayerSP.onLivingUpdate: the portal's tint grows in a portal and fades out of one.
+        self.portal_time.0 = self.portal_time.1;
+        if std::mem::take(&mut self.in_portal) {
+            self.portal_closes = true;
+            if self.portal_time.1 == 0. {
+                let pitch = self.sound_random.float() * 0.4 + 0.8;
+                self.portal_trigger = Some(crate::sound_rules::Sound::new(
+                    "portal.trigger",
+                    1.,
+                    pitch,
+                    self.feet,
+                ));
+            }
+            self.portal_time.1 = (self.portal_time.1 + 0.0125).min(1.);
+        } else {
+            if self.portal_time.1 > 0. {
+                self.portal_time.1 -= 0.05;
+            }
+            if self.portal_time.1 < 0. {
+                self.portal_time.1 = 0.;
+            }
+        }
+        let count_walking = !(input.sneak && self.on_ground);
+        let initial = if self.dead {
+            let half = DVec3::new(f64::from(0.1_f32), 0., f64::from(0.1_f32));
+            BoundingBox {
+                min: self.feet - half,
+                max: self.feet + half + DVec3::Y * f64::from(0.2_f32),
+            }
+        } else {
+            body(self.feet)
+        };
+        self.waiting_for_chunks = !terrain.area_loaded(initial.min, initial.max);
+        if self.waiting_for_chunks {
+            self.velocity = DVec3::ZERO;
+            return;
+        }
+        let cheats = self.cheats;
+        // SinglePlayerCommands' fly (PlayerHelper.fly, from beforeUpdate's keys): on the
+        // ground in the air; forward and back climb or dive with the view, sneak and jump
+        // drop and rise at a jump's speed.
+        let spc_fly = cheats.fly && self.flight_speed.is_none();
+        if spc_fly {
+            self.on_ground = true;
+            let horizontal = |velocity: &mut DVec3, pitch: f32| {
+                if cheats.standard_fly || velocity.x.abs() <= 0.01 && velocity.z.abs() <= 0.01 {
+                    velocity.y = 0.;
+                } else {
+                    velocity.y += f64::from(pitch / 360.) * cheats.speed;
+                }
+            };
+            if input.forward > 0. {
+                horizontal(&mut self.velocity, -cheats.pitch);
+            } else if input.forward < 0. {
+                horizontal(&mut self.velocity, cheats.pitch);
+            }
+            if input.sneak {
+                self.velocity.y = -cheats.jump();
+            }
+            if input.jump {
+                self.velocity.y = cheats.jump();
+            }
+        }
+        // Alpha's handleWaterMovement and handleLavaMovement only lower the box.
+        let wet = initial.inflate(DVec3::new(0., -f64::from(0.4_f32), 0.));
+        let (in_water, current) = if !cheats.fluids {
+            (false, DVec3::ZERO)
+        } else if self.alpha {
+            environment::water_current_box(terrain, wet)
+        } else {
+            environment::water_current(terrain, initial)
+        };
+        if in_water && self.was_in_water == Some(false) {
+            self.water_entries.push(crate::visual_effects::WaterEntry {
+                position: self.feet,
+                velocity: self.velocity,
+                width: 0.6,
+            });
+            let v = self.velocity;
+            let volume =
+                ((v.x * v.x * f64::from(0.2_f32) + v.y * v.y + v.z * v.z * f64::from(0.2_f32))
+                    .sqrt() as f32
+                    * 0.2)
+                    .min(1.);
+            let pitch = 1. + (self.sound_random.float() - self.sound_random.float()) * 0.4;
+            self.sounds.push(crate::sound_rules::Sound::new(
+                "random.splash",
+                volume,
+                pitch,
+                self.feet,
+            ));
+        }
+        self.was_in_water = Some(in_water);
+        if in_water {
+            self.fall_distance = 0.;
+        }
+        self.velocity += current;
+        // EntityPlayerSP.onLivingUpdate: sneak wins over jump; releasing both hovers.
+        if self.flight_speed.is_some() {
+            self.velocity.y = if input.sneak {
+                self.velocity.y - 0.15
+            } else if input.jump {
+                self.velocity.y + 0.15
+            } else {
+                0.
+            };
+        }
+        let in_lava = cheats.fluids
+            && if self.alpha {
+                environment::blocks(wet).any(|p| environment::lava(terrain.block(p)))
+            } else {
+                environment::in_lava(terrain, initial)
+            };
+        let in_fluid = in_water || in_lava;
+        self.submerged = crate::interactions::eyes_in_water(
+            terrain,
+            self.feet + DVec3::Y * (MATERIAL_EYE_HEIGHT - f64::from(self.y_size)),
+        );
+        self.air = if self.submerged {
+            if self.air <= -19 {
+                if self.harm.len() < 64 {
+                    self.harm.push((2, false));
+                }
+                0
+            } else {
+                self.air - 1
+            }
+        } else {
+            300
+        };
+        let ground = terrain.block(IVec3::new(
+            self.feet.x.floor() as i32,
+            self.feet.y.floor() as i32 - 1,
+            self.feet.z.floor() as i32,
+        ));
+        let friction = if self.on_ground {
+            block::material::get_slipperiness(ground) * 0.91_f32
+        } else {
+            0.91_f32
+        };
+        let accel = if in_fluid {
+            0.02_f32
+        } else if self.on_ground {
+            0.1_f32 * (0.16277136_f32 / (friction * friction * friction))
+        } else {
+            0.02_f32
+        };
+        if input.jump {
+            if in_fluid {
+                self.velocity.y += f64::from(0.04_f32);
+            } else if self.on_ground {
+                self.velocity.y = cheats.jump();
+            }
+        }
+        let sneak = if input.sneak { 0.3_f32 } else { 1. };
+        let mut forward = input.forward * sneak * 0.98_f32;
+        let mut strafe = input.strafe * sneak * 0.98_f32;
+        let length = (forward * forward + strafe * strafe).sqrt();
+        if length >= 0.01 {
+            let scale = accel / length.max(1.);
+            forward *= scale;
+            strafe *= scale;
+            let (sin, cos) = crate::geometry::mc_sin_cos(yaw * std::f32::consts::PI / 180.);
+            // SinglePlayerCommands' setspeed: EntityPlayerSP.moveFlying's push times the speed.
+            let boost = if cheats.speed > 1. { cheats.speed } else { 1. };
+            self.velocity.x += f64::from(strafe * cos - forward * sin) * boost;
+            self.velocity.z += f64::from(forward * cos + strafe * sin) * boost;
+        }
+        if !in_fluid && self.on_ladder(terrain) {
+            self.fall_distance = 0.;
+            // Alpha neither slows a climber sideways nor holds a sneaking one in place.
+            if !self.alpha {
+                let limit = f64::from(0.15_f32);
+                self.velocity.x = self.velocity.x.clamp(-limit, limit);
+                self.velocity.z = self.velocity.z.clamp(-limit, limit);
+            }
+            self.velocity.y = self.velocity.y.max(-0.15);
+            if input.sneak && self.velocity.y < 0. && !self.alpha {
+                self.velocity.y = 0.;
+            }
+        }
+        let motion = self.velocity
+            * self.flight_speed.map_or(DVec3::ONE, |speed| {
+                DVec3::new(
+                    f64::from(speed),
+                    f64::from((speed / 2).max(1)),
+                    f64::from(speed),
+                )
+            });
+        let swept = initial.expand(motion).expand(DVec3::Y * 0.5);
+        self.waiting_for_chunks = !terrain.area_loaded(swept.min, swept.max);
+        if self.waiting_for_chunks {
+            self.velocity = DVec3::ZERO;
+            return;
+        }
+        // EntityPlayerSP.onLivingUpdate holds ySize at 0.2 while sneaking; moveEntity
+        // shrinks it to 0.4 of itself before moving, or in Alpha after, so its eyes dip
+        // the whole 0.2.
+        if self.alpha {
+            self.y_size *= 0.4;
+        }
+        if input.sneak && self.y_size < 0.2 {
+            self.y_size = 0.2;
+        }
+        if !self.alpha {
+            self.y_size *= 0.4;
+        }
+        let mut desired = motion;
+        if self.in_web {
+            self.in_web = false;
+            desired *= DVec3::new(0.25, f64::from(0.05_f32), 0.25);
+            self.velocity = DVec3::ZERO;
+        }
+        // Entity.moveEntity: each axis on its own; Beta has no check of the two together, so
+        // a sneaker can still slip into a hole diagonally across a corner.
+        if input.sneak && self.on_ground {
+            let reduce = |value: f64| {
+                if value.abs() < 0.05 {
+                    0.
+                } else {
+                    value - value.signum() * 0.05
+                }
+            };
+            while desired.x != 0.
+                && !self.supported(terrain, initial.offset(DVec3::new(desired.x, -1., 0.)))
+            {
+                desired.x = reduce(desired.x);
+            }
+            while desired.z != 0.
+                && !self.supported(terrain, initial.offset(DVec3::new(0., -1., desired.z)))
+            {
+                desired.z = reduce(desired.z);
+            }
+        }
+        let obstacles = self.colliders(terrain, swept);
+        let (mut result, mut moved) = clip(initial, desired, &obstacles);
+        let horizontal_collision = moved.x != desired.x || moved.z != desired.z;
+        // Another step waits for the last one's dip to settle, unless sneaking on the ground
+        // (which Alpha's dip never lets settle).
+        let settled = input.sneak && self.on_ground && !self.alpha || self.y_size < 0.05;
+        if horizontal_collision
+            && (self.on_ground || (desired.y < 0. && moved.y != desired.y))
+            && settled
+        {
+            let height = f64::from(cheats.step);
+            let (raised, step) = clip(
+                initial,
+                DVec3::new(desired.x, height, desired.z),
+                &obstacles,
+            );
+            let (lowered, down) = clip(raised, DVec3::new(0., -step.y, 0.), &obstacles);
+            if step.x * step.x + step.z * step.z > moved.x * moved.x + moved.z * moved.z {
+                if self.alpha {
+                    // Alpha stays raised, to fall back onto anything lower, and dips by 0.5.
+                    (result, moved) = (raised, step);
+                    self.y_size = (f64::from(self.y_size) + 0.5) as f32;
+                } else {
+                    result = lowered;
+                    moved = DVec3::new(step.x, step.y + down.y, step.z);
+                    // The eyes dip by how far into its block the step lands.
+                    let into = result.min.y - f64::from(result.min.y as i32);
+                    if into > 0. {
+                        self.y_size = (f64::from(self.y_size) + into + 0.01) as f32;
+                    }
+                }
+            }
+        }
+        let horizontal_collision = moved.x != desired.x || moved.z != desired.z;
+        self.feet = DVec3::new(
+            (result.min.x + result.max.x) * 0.5,
+            result.min.y,
+            (result.min.z + result.max.z) * 0.5,
+        );
+        self.on_ground = desired.y < 0. && moved.y != desired.y;
+        if self.on_ground {
+            let damage = (self.fall_distance - 3.).ceil() as i32;
+            if damage > 0 && self.harm.len() < 64 {
+                self.harm.push((damage, true));
+            }
+            if self.fall_distance > 3. {
+                let cell = (self.feet - DVec3::Y * f64::from(0.2_f32))
+                    .floor()
+                    .as_ivec3();
+                if let Some(sound) = crate::sound_rules::block(
+                    terrain.block(cell),
+                    crate::sound_rules::BlockEvent::Land,
+                    self.feet,
+                ) {
+                    self.sounds.push(sound);
+                }
+            }
+            self.fall_distance = 0.;
+        } else if moved.y < 0. {
+            self.fall_distance -= moved.y as f32;
+        }
+        if moved.x != desired.x {
+            self.velocity.x = 0.;
+        }
+        if moved.y != desired.y {
+            self.velocity.y = 0.;
+        }
+        if moved.z != desired.z {
+            self.velocity.z = 0.;
+        }
+        // Block callbacks run inside moveEntity, before the medium's drag.
+        for pos in environment::blocks(result.inflate(DVec3::splat(-0.001))) {
+            match terrain.block(pos) {
+                block::COBWEB => self.in_web = true,
+                // BlockPortal.onEntityCollidedWithBlock.
+                block::PORTAL => self.in_portal = true,
+                block::SOULSAND => {
+                    self.velocity.x *= 0.4;
+                    self.velocity.z *= 0.4;
+                }
+                _ => {}
+            }
+        }
+        if in_fluid {
+            self.velocity *= if in_water { f64::from(0.8_f32) } else { 0.5 };
+            self.velocity.y -= 0.02;
+            let offset = DVec3::new(
+                self.velocity.x,
+                self.velocity.y + f64::from(0.6_f32) - self.feet.y + initial.min.y,
+                self.velocity.z,
+            );
+            let escape = result.offset(offset);
+            if horizontal_collision
+                && !self.supported(terrain, escape)
+                && !environment::any_liquid(terrain, escape)
+            {
+                self.velocity.y = f64::from(0.3_f32);
+            }
+        } else {
+            if horizontal_collision && self.on_ladder(terrain) {
+                self.velocity.y = 0.2;
+            }
+            self.velocity.y = (self.velocity.y
+                - if self.flight_speed.is_some() {
+                    0.
+                } else {
+                    0.08
+                })
+                * f64::from(0.98_f32);
+            self.velocity.x *= f64::from(friction);
+            self.velocity.z *= f64::from(friction);
+        }
+        // Entity.moveEntity omits walking distance while sneaking on ground; flying with
+        // SinglePlayerCommands, afterUpdate puts the distance back, so no steps sound.
+        if count_walking && !spc_fly {
+            let delta = self.feet - self.previous;
+            self.walked = (f64::from(self.walked)
+                + f64::from((delta.x * delta.x + delta.z * delta.z).sqrt() as f32) * 0.6)
+                as f32;
+            let id = crate::sound_rules::walking_block(terrain, self.feet);
+            if self.walked > self.next_step as f32 && id > 0 {
+                // Discard skipped thresholds after airborne travel or a fast flight tick.
+                self.next_step = (self.walked as u32).saturating_add(1);
+                if !matches!(id, 8..=11)
+                    && let Some(sound) = crate::sound_rules::block(
+                        id,
+                        crate::sound_rules::BlockEvent::Step,
+                        self.feet,
+                    )
+                {
+                    self.sounds.push(sound);
+                }
+            }
+        }
+        let speed = if self.on_ground {
+            ((self.velocity.x * self.velocity.x + self.velocity.z * self.velocity.z).sqrt() as f32)
+                .min(0.1)
+        } else {
+            0.
+        };
+        let pitch = if self.on_ground {
+            0.
+        } else {
+            (-self.velocity.y * f64::from(0.2_f32)).atan() as f32 * 15.
+        };
+        self.camera_yaw += (speed - self.camera_yaw) * 0.4;
+        self.camera_pitch += (pitch - self.camera_pitch) * 0.8;
+        // PlayerHelper.afterUpdate's fly(-1): no motion up or down until the keys give some.
+        if spc_fly {
+            self.velocity.y = 0.;
+            self.on_ground = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

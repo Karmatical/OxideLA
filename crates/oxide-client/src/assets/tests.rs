@@ -1,0 +1,288 @@
+#[test]
+fn extrusion_sizes_survive_overrides() -> Result<()> {
+    let mut atlas = Atlas::preview();
+    atlas.apply_images(|name| {
+        Ok(match name {
+            "gui/items.png" => Some(RgbaImage::new(512, 1024)),
+            "environment/clouds.png" => Some(RgbaImage::new(1024, 512)),
+            _ => None,
+        })
+    })?;
+    atlas.ui.normalize();
+    assert_eq!(atlas.ui.item_size, [512, 1024]);
+    assert_eq!(atlas.ui.cloud_size, [1024, 512]);
+    assert_eq!(atlas.ui.layers[2].dimensions(), (1024, 1024));
+    atlas.apply_images(|name| Ok((name == "gui/gui.png").then(|| RgbaImage::new(2048, 2048))))?;
+    atlas.ui.normalize();
+    assert_eq!(atlas.ui.item_size, [512, 1024]);
+    assert_eq!(atlas.ui.cloud_size, [1024, 512]);
+    Ok(())
+}
+
+use super::*;
+fn synthetic_zip(path: &Path, files: &[(&str, Vec<u8>)]) -> Result<()> {
+    use std::io::Write;
+    let mut writer = zip::ZipWriter::new(File::create(path)?);
+    for (name, bytes) in files {
+        writer.start_file(*name, zip::write::SimpleFileOptions::default())?;
+        writer.write_all(bytes)?;
+    }
+    writer.finish()?;
+    Ok(())
+}
+fn png(pixels: &RgbaImage) -> Result<Vec<u8>> {
+    let mut bytes = Cursor::new(Vec::new());
+    pixels.write_to(&mut bytes, image::ImageFormat::Png)?;
+    Ok(bytes.into_inner())
+}
+fn test_root(name: &str) -> Result<PathBuf> {
+    let root = std::env::temp_dir().join(format!("oxide-texture-{name}-{}", std::process::id()));
+    fs::create_dir_all(&root)?;
+    Ok(root)
+}
+
+#[test]
+fn hd_sheets_keep_mob_layer_size() -> Result<()> {
+    let mut atlas = Atlas::preview();
+    atlas.apply_images(|name| {
+        Ok(match name {
+            "art/kz.png" => Some(RgbaImage::new(4096, 4096)),
+            "particles.png" => Some(RgbaImage::new(2048, 2048)),
+            "mob/pig.png" => Some(RgbaImage::new(1024, 512)),
+            _ => None,
+        })
+    })?;
+    atlas.normalize_skins();
+    assert_eq!(atlas.skins[33].dimensions(), (4096, 4096));
+    assert_eq!(atlas.skins[34].dimensions(), (2048, 2048));
+    assert_eq!(atlas.skins[0].dimensions(), (1024, 1024));
+    assert_eq!(atlas.skins[1].dimensions(), (1024, 1024));
+    Ok(())
+}
+
+#[test]
+fn pack_discovery_matches_java() -> Result<()> {
+    let oracle: Value =
+        serde_json::from_str(include_str!("../../../../data/vanilla-texture-packs.json"))?;
+    let root = test_root("metadata")?;
+    let path = root.join("parity.ZIP");
+    synthetic_zip(
+        &path,
+        &[
+            (
+                "pack.txt",
+                b"0123456789012345678901234567890123456789\r\nSecond line\r\nIgnored".to_vec(),
+            ),
+            (
+                "pack.png",
+                png(&RgbaImage::from_pixel(32, 32, Rgba([11, 22, 33, 255])))?,
+            ),
+        ],
+    )?;
+    synthetic_zip(&root.join("empty.zip"), &[])?;
+    fs::write(root.join("broken.zip"), "invalid zip")?;
+    fs::write(root.join("ignored.jar"), "ignored")?;
+    fs::create_dir_all(root.join("folder.zip"))?;
+    let base = Atlas::preview();
+    let packs = scan_texture_packs(vec![root.clone()], &base, &[]);
+    assert_eq!(packs.len() == 4, oracle["zip_files_only"]);
+    assert_eq!(packs[0].name == "Default", oracle["default_first"]);
+    let custom = packs.iter().find(|p| p.name == "parity.ZIP").unwrap();
+    assert_eq!(serde_json::json!(custom.description), oracle["description"]);
+    assert_eq!(
+        serde_json::json!(custom.thumbnail.get_pixel(0, 0).0),
+        oracle["thumbnail_rgba"]
+    );
+    let empty = packs.iter().find(|p| p.name == "empty.zip").unwrap();
+    assert_eq!(
+        serde_json::json!(empty.description),
+        oracle["empty_description"]
+    );
+    let same = scan_texture_packs(vec![root.clone()], &base, &packs);
+    assert_eq!(
+        custom.same_file(same.iter().find(|p| p.name == custom.name).unwrap()),
+        oracle["unchanged_identity"]
+    );
+    // A changed file length forces a new identity even on filesystems with coarse timestamps.
+    synthetic_zip(&path, &[("pack.txt", b"Replaced".to_vec())])?;
+    let updated = scan_texture_packs(vec![root.clone()], &base, &packs);
+    let changed = updated.iter().find(|p| p.name == custom.name).unwrap();
+    assert_eq!(!custom.same_file(changed), oracle["changed_identity"]);
+    assert_eq!(changed.description[0], "Replaced");
+    fs::remove_file(path)?;
+    let removed = scan_texture_packs(vec![root.clone()], &base, &updated);
+    assert!(!removed.iter().any(|p| p.name == custom.name));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn font_metrics_use_blue_channel() -> Result<()> {
+    let mut font = RgbaImage::from_pixel(128, 128, Rgba([255, 0, 0, 255]));
+    font.put_pixel(15, 32, Rgba([0, 0, 255, 0]));
+    let mut ui = UiAssets::default();
+    ui.replace(3, font)?;
+    assert_eq!(ui.glyph_widths[65], 9);
+    assert_eq!(ui.glyph_widths[66], 1);
+    assert_eq!(ui.glyph_widths[32], 4);
+    Ok(())
+}
+
+#[test]
+fn packs_overlay_and_restore_default() -> Result<()> {
+    let root = test_root("resources")?;
+    let path = root.join("partial.zip");
+    let base = Atlas::embedded()?;
+    let blue = RgbaImage::from_pixel(512, 512, Rgba([0, 0, 255, 255]));
+    let mut pack_font = RgbaImage::new(512, 512);
+    // A black, opaque HD glyph must contribute to the advance width.
+    pack_font.put_pixel(62, 128, Rgba([0, 0, 0, 255]));
+    // A near-invisible fringe the shader discards must not.
+    pack_font.put_pixel(95, 128, Rgba([0, 0, 0, 2]));
+    synthetic_zip(
+        &path,
+        &[
+            ("gui/items.png", png(&blue)?),
+            ("font/default.png", png(&pack_font)?),
+            (
+                "misc/grasscolor.png",
+                png(&RgbaImage::from_pixel(256, 256, Rgba([4, 5, 6, 255])))?,
+            ),
+            (
+                "mob/pig.png",
+                png(&RgbaImage::from_pixel(64, 32, Rgba([7, 8, 9, 255])))?,
+            ),
+            // The archive prefix is literal, not an unpacked-folder search.
+            ("nested/terrain.png", png(&blue)?),
+        ],
+    )?;
+    let selected = base.clone().with_pack(&path)?;
+    assert_eq!(selected.pixels, base.pixels);
+    assert_eq!(selected.ui.layers[2], blue);
+    assert!(
+        selected
+            .ui
+            .layers
+            .iter()
+            .all(|image| image.dimensions() == (512, 512))
+    );
+    assert_eq!(selected.ui.layers[3], pack_font);
+    assert_eq!(selected.ui.glyph_widths[65], 9);
+    assert_eq!(selected.ui.glyph_widths[66], 1);
+    assert_eq!(selected.ui.glyph_widths[32], 4);
+    assert_ne!(selected.ui.glyph_widths, base.ui.glyph_widths);
+    assert_eq!(
+        selected.colors.grass.as_ref().unwrap().get_pixel(0, 0),
+        &Rgba([4, 5, 6, 255])
+    );
+    assert_eq!(
+        selected.skins[Skin::Pig as usize].get_pixel(0, 0),
+        &Rgba([7, 8, 9, 255])
+    );
+    assert_eq!(
+        selected.skins[Skin::Cow as usize],
+        base.skins[Skin::Cow as usize]
+    );
+    let mut default_instruments = crate::item_animation::Instruments::new(&base.ui);
+    let mut pack_instruments = crate::item_animation::Instruments::new(&selected.ui);
+    assert_eq!(
+        default_instruments.advance(0.05, glam::DVec3::ZERO, 0., glam::IVec3::ZERO, 6000, 0),
+        pack_instruments.advance(0.05, glam::DVec3::ZERO, 0., glam::IVec3::ZERO, 6000, 0)
+    );
+    synthetic_zip(&path, &[])?;
+    let empty = base.clone().with_pack(&path)?;
+    assert_eq!(empty.pixels, base.pixels);
+    assert_eq!(empty.ui.layers[2], base.ui.layers[2]);
+    assert_eq!(empty.ui.layers[3], base.ui.layers[3]);
+    assert_eq!(empty.ui.glyph_widths, base.ui.glyph_widths);
+    fs::write(&path, "not a zip")?;
+    assert_eq!(base.clone().with_pack(&path)?.pixels, base.pixels);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn config_found_from_any_launch_dir() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("oxide-exe-config-{}", std::process::id()));
+    fs::create_dir_all(root.join(".local"))?;
+    fs::write(root.join(".local/assets-path.txt"), "user-game\n")?;
+    assert_eq!(
+        assets_config_near_executable(&root.join("target/release/Minecraft.exe")),
+        Some(root.join("user-game"))
+    );
+    fs::remove_file(root.join(".local/assets-path.txt"))?;
+    assert_eq!(
+        assets_config_near_executable(&root.join("target/release/Minecraft.exe")),
+        None
+    );
+    fs::remove_dir(root.join(".local"))?;
+    fs::remove_dir(root)?;
+    Ok(())
+}
+
+#[test]
+fn embedded_textures_are_complete() -> Result<()> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(
+        include_bytes!("../../../../assets/textures.zip").as_slice(),
+    ))?;
+    for name in [
+        "terrain.png",
+        "misc/grasscolor.png",
+        "misc/foliagecolor.png",
+    ]
+    .iter()
+    .chain(UI_FILES.iter())
+    .chain(SKIN_FILES.iter())
+    {
+        assert!(
+            read_archive_image(&mut archive, name)?.is_some(),
+            "Missing {name}"
+        );
+    }
+    let atlas = Atlas::embedded()?;
+    assert_eq!(atlas.pixels.dimensions(), (256, 256));
+    assert!(atlas.source.starts_with("embedded"));
+    assert!(atlas.colors.grass.is_some() && atlas.colors.foliage.is_some());
+    assert_ne!(atlas.pixels, Atlas::preview().pixels);
+    assert!(
+        atlas
+            .skins
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !matches!(SKIN_FILES[*i], "art/kz.png" | "particles.png"))
+            .all(|(_, s)| s.dimensions() == atlas.skins[0].dimensions())
+    );
+    assert!(atlas.ui.glyph_widths.iter().any(|w| *w != 6));
+    Ok(())
+}
+
+#[test]
+fn terrain_override_keeps_font_and_skins() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-terrain-{}.png", std::process::id()));
+    RgbaImage::from_pixel(256, 256, Rgba([9, 8, 7, 255])).save(&path)?;
+    let result = Atlas::from_path(&path);
+    fs::remove_file(&path)?;
+    let atlas = result?;
+    let embedded = Atlas::embedded()?;
+    assert_eq!(atlas.pixels.get_pixel(0, 0), &Rgba([9, 8, 7, 255]));
+    assert_eq!(atlas.ui.layers[3], embedded.ui.layers[3]);
+    assert_eq!(atlas.skins[0], embedded.skins[0]);
+    Ok(())
+}
+
+#[test]
+fn multimc_mod_order_skips_disabled() {
+    let pack = serde_json::json!({"components":[
+        {"uid":"net.minecraft","version":"b1.7.3"},
+        {"uid":"org.multimc.jarmod.old","disabled":true},
+        {"uid":"org.multimc.jarmod.base"},
+        {"uid":"org.multimc.jarmod.hydra","disabled":false}
+    ]});
+    assert_eq!(
+        enabled_jar_mods(&pack, Path::new("instance")).unwrap(),
+        vec![
+            PathBuf::from("instance/jarmods/base.jar"),
+            PathBuf::from("instance/jarmods/hydra.jar")
+        ]
+    );
+}

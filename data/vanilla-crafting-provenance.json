@@ -1,0 +1,9 @@
+{
+  "version": "b1.7.3",
+  "client_sha1": "43db9b498cb67058d2e12d394e6507722e71bb45",
+  "trace_sha256": "548e7298f22610fa254e7b538b7fc4d1391a3e842177c2db46c06f488f44e36f",
+  "rows": 5148,
+  "method": "Original hk.a(mq), CraftingManager.findMatchingRecipe(InventoryCrafting)",
+  "generator": "scripts/trace-crafting.py and scripts/TraceVanillaCrafting.java",
+  "scope": "All 151 recipes with fitting grid offsets/mirrors, added-ingredient cases and 512 fixed-seed random grids. Crafting matching only; container transactions, ingredient consumption and server ticks are separate."
+}

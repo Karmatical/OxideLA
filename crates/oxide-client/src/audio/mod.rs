@@ -1,0 +1,8 @@
+//! Sound: locating and decoding the game's audio, which sound a block or entity makes, and
+//! where it plays.
+
+pub mod audio_assets;
+pub mod legacy_vorbis;
+pub mod sound_rules;
+pub mod spatial_audio;
+pub mod world_audio;

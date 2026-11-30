@@ -1,0 +1,461 @@
+//! CPU render preparation, independent of GPU buffers. Water vertices keep
+//! stable arena addresses; walking changes only the visible triangle indices.
+use crate::{mesh::Mesh, terrain::ChunkPos};
+use glam::{Mat4, Vec3, Vec4};
+use std::{collections::BTreeMap, ops::Range};
+
+mod octree;
+pub use octree::{CullStats, SectionOctree, View};
+
+#[derive(Clone, Copy)]
+pub struct Bounds {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+impl Bounds {
+    pub fn of(mesh: &Mesh) -> Option<Self> {
+        let first = mesh.vertices.first()?;
+        let mut bounds = Self {
+            min: Vec3::from_array(first.position),
+            max: Vec3::from_array(first.position),
+        };
+        for v in &mesh.vertices {
+            let p = Vec3::from_array(v.position);
+            let mut lo = p;
+            let mut hi = p;
+            if v.position_low != [0.; 3] {
+                let exact = p.as_dvec3() + Vec3::from_array(v.position_low).as_dvec3();
+                let rounded = exact.as_vec3();
+                for axis in 0..3 {
+                    lo[axis] = if f64::from(rounded[axis]) > exact[axis] {
+                        rounded[axis].next_down()
+                    } else {
+                        rounded[axis]
+                    };
+                    hi[axis] = if f64::from(rounded[axis]) < exact[axis] {
+                        rounded[axis].next_up()
+                    } else {
+                        rounded[axis]
+                    };
+                }
+            }
+            bounds.min = bounds.min.min(lo);
+            bounds.max = bounds.max.max(hi);
+        }
+        Some(bounds)
+    }
+    pub fn center(self) -> Vec3 {
+        (self.min + self.max) * 0.5
+    }
+}
+
+/// Section faces, in `FACE_STEPS` order: -X, +X, -Y, +Y, -Z, +Z.
+pub const FACE_STEPS: [glam::IVec3; 6] = [
+    glam::IVec3::NEG_X,
+    glam::IVec3::X,
+    glam::IVec3::NEG_Y,
+    glam::IVec3::Y,
+    glam::IVec3::NEG_Z,
+    glam::IVec3::Z,
+];
+fn opposite(face: usize) -> usize {
+    face ^ 1
+}
+
+/// Which pairs of a 16-block section's faces are joined by blocks that are not
+/// opaque cubes (VisGraph). Bit `a * 6 + b` is set when faces `a` and `b` connect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Visibility(u64);
+impl Visibility {
+    pub const OPEN: Self = Self((1 << 36) - 1);
+    #[cfg(test)]
+    pub const CLOSED: Self = Self(0);
+    pub fn connects(self, a: usize, b: usize) -> bool {
+        self.0 & 1 << (a * 6 + b) != 0
+    }
+    /// Flood-fills the section's see-through cells from every unvisited cell,
+    /// joining all faces each region touches.
+    pub fn of_section(chunk: &crate::chunk::Chunk, section: usize) -> Self {
+        use crate::chunk::CHUNK_HEIGHT;
+        let base = section * 16;
+        let cell = |x: usize, y: usize, z: usize| x | z << 4 | y << 8;
+        let mut blocked = [false; 4096];
+        let mut opaque = 0;
+        for x in 0..16 {
+            for z in 0..16 {
+                let column = &chunk.block[(x * 16 + z) * CHUNK_HEIGHT + base..][..16];
+                for (y, &id) in column.iter().enumerate() {
+                    if crate::block::material::is_opaque_cube(id) {
+                        blocked[cell(x, y, z)] = true;
+                        opaque += 1;
+                    }
+                }
+            }
+        }
+        // Fewer cubes than one full wall cannot separate any two faces.
+        if opaque < 256 {
+            return Self::OPEN;
+        }
+        let mut result = 0_u64;
+        let mut stack = Vec::new();
+        for start in 0..4096 {
+            if blocked[start] {
+                continue;
+            }
+            blocked[start] = true;
+            stack.push(start);
+            let mut faces = 0_u8;
+            while let Some(index) = stack.pop() {
+                let (x, z, y) = (index & 15, index >> 4 & 15, index >> 8);
+                for (face, edge) in [x == 0, x == 15, y == 0, y == 15, z == 0, z == 15]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if edge {
+                        faces |= 1 << face;
+                        continue;
+                    }
+                    let next = match face {
+                        0 => index - 1,
+                        1 => index + 1,
+                        2 => index - 256,
+                        3 => index + 256,
+                        4 => index - 16,
+                        _ => index + 16,
+                    };
+                    if !blocked[next] {
+                        blocked[next] = true;
+                        stack.push(next);
+                    }
+                }
+            }
+            for a in 0..6 {
+                for b in 0..6 {
+                    if faces & 1 << a != 0 && faces & 1 << b != 0 {
+                        result |= 1 << (a * 6 + b);
+                    }
+                }
+            }
+        }
+        Self(result)
+    }
+}
+
+/// A 16-block section: column, then section index from the bottom.
+pub type SectionPos = (ChunkPos, u8);
+
+/// Reusable breadth-first walk over sections from the camera (RenderGlobal's
+/// chunk occlusion graph). A section is entered through one face and left
+/// through another only when its graph joins them, never back towards the
+/// camera, and only when it is in view.
+#[derive(Default)]
+pub struct SectionWalk {
+    reached: Vec<bool>,
+    queue: std::collections::VecDeque<(glam::IVec3, Option<usize>, u8)>,
+    graphs: Vec<[Visibility; crate::terrain::SECTIONS]>,
+    centre: ChunkPos,
+    radius: i32,
+}
+impl SectionWalk {
+    fn index(&self, (cx, cz): ChunkPos, section: i32) -> Option<usize> {
+        let side = 2 * self.radius + 1;
+        let x = cx - self.centre.0 + self.radius;
+        let z = cz - self.centre.1 + self.radius;
+        ((0..side).contains(&x)
+            && (0..side).contains(&z)
+            && (0..crate::terrain::SECTIONS as i32).contains(&section))
+        .then(|| ((x * side + z) * crate::terrain::SECTIONS as i32 + section) as usize)
+    }
+    /// Walks from `camera`'s section. Columns without a graph are open. Returns
+    /// false, leaving every section reachable, when the camera is outside the
+    /// world's height, where the graph has no start.
+    pub fn run(
+        &mut self,
+        camera: glam::DVec3,
+        radius: i32,
+        graphs: &BTreeMap<ChunkPos, [Visibility; crate::terrain::SECTIONS]>,
+        in_view: impl Fn(SectionPos) -> bool,
+    ) -> bool {
+        let start = camera.floor().as_ivec3();
+        if !(0..crate::chunk::CHUNK_HEIGHT as i32).contains(&start.y) {
+            return false;
+        }
+        self.centre = (start.x.div_euclid(16), start.z.div_euclid(16));
+        self.radius = radius.max(0);
+        let side = (2 * self.radius + 1) as usize;
+        let sections = crate::terrain::SECTIONS;
+        self.reached.clear();
+        self.reached.resize(side * side * sections, false);
+        self.graphs.clear();
+        self.graphs
+            .resize(side * side, [Visibility::OPEN; crate::terrain::SECTIONS]);
+        // Keys sort by x then z, so each row of columns is one range.
+        let z = self.centre.1 - self.radius;
+        for x in 0..side as i32 {
+            let cx = self.centre.0 + x - self.radius;
+            for (&(_, cz), graph) in graphs.range((cx, z)..=(cx, z + side as i32 - 1)) {
+                self.graphs[x as usize * side + (cz - z) as usize] = *graph;
+            }
+        }
+        let first = glam::IVec3::new(self.centre.0, start.y / 16, self.centre.1);
+        let index = self.index(self.centre, first.y).unwrap();
+        self.reached[index] = true;
+        self.queue.clear();
+        self.queue.push_back((first, None, 0));
+        while let Some((at, entered, travelled)) = self.queue.pop_front() {
+            let own = self.index((at.x, at.z), at.y).unwrap() / sections;
+            let graph = self.graphs[own][at.y as usize];
+            for (face, step) in FACE_STEPS.into_iter().enumerate() {
+                if travelled & 1 << opposite(face) != 0
+                    || entered.is_some_and(|from| !graph.connects(from, face))
+                {
+                    continue;
+                }
+                let next = at + step;
+                let Some(index) = self.index((next.x, next.z), next.y) else {
+                    continue;
+                };
+                if self.reached[index] || !in_view(((next.x, next.z), next.y as u8)) {
+                    continue;
+                }
+                self.reached[index] = true;
+                self.queue
+                    .push_back((next, Some(opposite(face)), travelled | 1 << face));
+            }
+        }
+        true
+    }
+    /// Whether the last walk reached `section`. Sections outside its radius
+    /// are reported reachable.
+    pub fn reached(&self, (key, section): SectionPos) -> bool {
+        self.index(key, i32::from(section))
+            .is_none_or(|index| self.reached[index])
+    }
+}
+
+pub struct Frustum([Vec4; 6]);
+impl Frustum {
+    pub fn new(matrix: Mat4) -> Self {
+        let rows = matrix.transpose();
+        let [x, y, z, w] = [rows.x_axis, rows.y_axis, rows.z_axis, rows.w_axis];
+        // WGPU clip space is -w <= x,y <= w and 0 <= z <= w.
+        Self([w + x, w - x, w + y, w - y, z, w - z])
+    }
+    pub fn contains(&self, bounds: Bounds) -> bool {
+        self.0.iter().all(|plane| {
+            let p = Vec3::new(
+                if plane.x >= 0. {
+                    bounds.max.x
+                } else {
+                    bounds.min.x
+                },
+                if plane.y >= 0. {
+                    bounds.max.y
+                } else {
+                    bounds.min.y
+                },
+                if plane.z >= 0. {
+                    bounds.max.z
+                } else {
+                    bounds.min.z
+                },
+            );
+            plane.truncate().dot(p) + plane.w >= -0.001
+        })
+    }
+}
+
+pub struct Triangle {
+    pub indices: [u32; 3],
+    pub center: Vec3,
+}
+pub struct WaterSource {
+    pub mesh: Mesh,
+    pub triangles: Vec<Triangle>,
+    pub bounds: Option<Bounds>,
+}
+impl WaterSource {
+    pub fn new(mesh: Mesh) -> Self {
+        let bounds = Bounds::of(&mesh);
+        let triangles = mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|indices| Triangle {
+                indices: *indices,
+                center: indices
+                    .iter()
+                    .map(|&i| Vec3::from_array(mesh.vertices[i as usize].position))
+                    .sum::<Vec3>()
+                    / 3.,
+            })
+            .collect();
+        Self {
+            mesh,
+            triangles,
+            bounds,
+        }
+    }
+}
+pub struct WaterEntry {
+    pub base: u32,
+    capacity: u32,
+    pub source: WaterSource,
+}
+#[derive(Default)]
+pub struct WaterBatch {
+    pub entries: BTreeMap<Option<SectionPos>, WaterEntry>,
+    pub end: u32,
+    free: Vec<Range<u32>>,
+    dirty: bool,
+    last_position: Option<Vec3>,
+    visible: Vec<Option<SectionPos>>,
+    visible_scratch: Vec<Option<SectionPos>>,
+    sort_keys: Vec<u64>,
+    sort_scratch: Vec<u64>,
+    triangles: Vec<[u32; 3]>,
+    pub indices: Vec<u32>,
+}
+
+/// Sorts `keys` by their high 32 bits, keeping equal ones in their current
+/// order: a stable LSD radix sort, skipping bytes every key shares. Keys whose
+/// low bits already rise in input order end up exactly as `sort_unstable`
+/// would leave them.
+fn sort_by_high_bits(keys: &mut Vec<u64>, scratch: &mut Vec<u64>) {
+    let mut counts = [[0_u32; 256]; 4];
+    for &key in keys.iter() {
+        let high = (key >> 32) as u32;
+        for (digit, count) in counts.iter_mut().enumerate() {
+            count[(high >> (8 * digit) & 0xff) as usize] += 1;
+        }
+    }
+    scratch.clear();
+    scratch.resize(keys.len(), 0);
+    for (digit, count) in counts.iter().enumerate() {
+        if count.iter().any(|&c| c as usize == keys.len()) {
+            continue;
+        }
+        let mut next = [0_u32; 256];
+        let mut sum = 0;
+        for (next, &count) in next.iter_mut().zip(count) {
+            *next = sum;
+            sum += count;
+        }
+        for &key in keys.iter() {
+            let byte = ((key >> 32) as u32 >> (8 * digit) & 0xff) as usize;
+            scratch[next[byte] as usize] = key;
+            next[byte] += 1;
+        }
+        std::mem::swap(keys, scratch);
+    }
+}
+
+impl WaterBatch {
+    pub fn remove(&mut self, key: Option<SectionPos>) {
+        if let Some(entry) = self.entries.remove(&key) {
+            self.free.push(entry.base..entry.base + entry.capacity);
+            self.free.sort_unstable_by_key(|r| r.start);
+            let mut merged: Vec<Range<u32>> = Vec::new();
+            for range in self.free.drain(..) {
+                if let Some(previous) = merged.last_mut()
+                    && previous.end == range.start
+                {
+                    previous.end = range.end;
+                } else {
+                    merged.push(range);
+                }
+            }
+            if let Some(range) = merged.pop_if(|r| r.end == self.end) {
+                self.end = range.start;
+            }
+            self.free = merged;
+            self.dirty = true;
+        }
+    }
+    pub fn insert(&mut self, key: Option<SectionPos>, source: WaterSource) {
+        let size = source.mesh.vertices.len() as u32;
+        if size == 0 {
+            self.remove(key);
+            return;
+        }
+        if let Some(entry) = self.entries.get_mut(&key)
+            && entry.capacity >= size
+        {
+            entry.source = source;
+            self.dirty = true;
+            return;
+        }
+        self.remove(key);
+        let capacity = size.next_power_of_two();
+        let base = if let Some(index) = self.free.iter().position(|r| r.end - r.start >= capacity) {
+            let base = self.free[index].start;
+            self.free[index].start += capacity;
+            if self.free[index].is_empty() {
+                self.free.remove(index);
+            }
+            base
+        } else {
+            let base = self.end;
+            self.end += capacity;
+            base
+        };
+        self.entries.insert(
+            key,
+            WaterEntry {
+                base,
+                capacity,
+                source,
+            },
+        );
+        self.dirty = true;
+    }
+    pub fn prepare(&mut self, position: Vec3, frustum: &Frustum) -> bool {
+        self.visible_scratch.clear();
+        self.visible_scratch
+            .extend(self.entries.iter().filter_map(|(&key, entry)| {
+                entry
+                    .source
+                    .bounds
+                    .filter(|&bounds| frustum.contains(bounds))
+                    .map(|_| key)
+            }));
+        if !self.dirty
+            && self.visible == self.visible_scratch
+            && self
+                .last_position
+                .is_some_and(|last| last.distance_squared(position) < 0.0625)
+        {
+            return false;
+        }
+        std::mem::swap(&mut self.visible, &mut self.visible_scratch);
+        self.last_position = Some(position);
+        self.dirty = false;
+        self.sort_keys.clear();
+        self.triangles.clear();
+        for key in &self.visible {
+            let entry = &self.entries[key];
+            for triangle in &entry.source.triangles {
+                // Squared distances sort farthest first. The low bits keep equal
+                // distances in the original chunk and triangle order.
+                let distance = triangle.center.distance_squared(position).to_bits();
+                let ordinal = self.triangles.len() as u32;
+                self.sort_keys
+                    .push((u64::from(!distance) << 32) | u64::from(ordinal));
+                self.triangles
+                    .push(triangle.indices.map(|i| i + entry.base));
+            }
+        }
+        sort_by_high_bits(&mut self.sort_keys, &mut self.sort_scratch);
+        self.indices.clear();
+        self.indices.extend(
+            self.sort_keys
+                .iter()
+                .flat_map(|&key| self.triangles[key as u32 as usize]),
+        );
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

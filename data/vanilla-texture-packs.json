@@ -1,0 +1,26 @@
+{
+  "zip_files_only": true,
+  "default_first": true,
+  "description": [
+    "0123456789012345678901234567890123",
+    "Second line"
+  ],
+  "empty_description": [
+    "",
+    ""
+  ],
+  "thumbnail_rgba": [
+    11,
+    22,
+    33,
+    255
+  ],
+  "select_saves_immediately": true,
+  "custom_resource": "custom",
+  "missing_resource": "default",
+  "reselect_is_noop": true,
+  "unchanged_identity": true,
+  "changed_identity": true,
+  "empty_resource": "default",
+  "removed_selection": "Default"
+}

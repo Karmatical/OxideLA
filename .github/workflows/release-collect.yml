@@ -1,0 +1,61 @@
+name: Collect existing native release packages
+
+on:
+  push:
+    branches: ['collect/*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  collect:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    env:
+      BUILD_RUN_ID: '43737352877'
+      BUILD_SOURCE_SHA: '2f0ed8c13ed7080b187e82a2d8a23ac6a1a0fbf3'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Require successful native builds at the exact release source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          base = "https://api.github.com/repos/" + os.environ["GITHUB_REPOSITORY"]
+          headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json", "User-Agent": "Oxide-Release-Collector"}
+          def get(path):
+              with urllib.request.urlopen(urllib.request.Request(base + path, headers=headers)) as response:
+                  return json.load(response)
+          run = get("/actions/runs/" + os.environ["BUILD_RUN_ID"])
+          assert run["head_sha"] == os.environ["BUILD_SOURCE_SHA"]
+          jobs = get("/actions/runs/" + os.environ["BUILD_RUN_ID"] + "/jobs")["jobs"]
+          expected = {"windows-x86_64", "linux-x86_64", "macos-x86_64", "macos-aarch64"}
+          native = [job for job in jobs if job["name"] in expected]
+          assert {job["name"] for job in native} == expected
+          assert all(job["conclusion"] == "success" for job in native)
+          print("All four native build/test/audio jobs passed at the pinned source commit.")
+          PY
+      - name: Test packaging and platform newline handling
+        run: python scripts/test-release-packaging.py
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.BUILD_RUN_ID }}
+          pattern: release-*
+          path: .local/downloads
+      - name: Verify and collect all four complete audio packages
+        run: python scripts/collect-release.py .local/downloads .local/release-attachments
+      - name: Use user-approved release wording
+        run: cp docs/RELEASE_NOTES.md .local/release-attachments/RELEASE_NOTES.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oxide-release-attachments
+          path: .local/release-attachments/*
+          if-no-files-found: error
+          retention-days: 14

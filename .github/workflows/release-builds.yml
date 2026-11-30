@@ -1,0 +1,97 @@
+name: Build release packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      resources_url:
+        description: HTTPS URL for the audited resources.zip (otherwise uses OXIDE_RESOURCE_URL repository variable)
+        required: false
+        type: string
+  push:
+    branches: ['release/*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            platform: macos-x86_64
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            platform: macos-aarch64
+    env:
+      CARGO_TERM_COLOR: always
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+      OXIDE_RESOURCE_URL: ${{ inputs.resources_url || vars.OXIDE_RESOURCE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.97.1'
+          targets: ${{ matrix.target }}
+      - name: Install Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libwayland-dev libvulkan1
+      - name: Test client
+        run: cargo test --locked --workspace --all-targets
+      - name: Test release packaging
+        run: python scripts/test-release-packaging.py
+      - name: Fetch and verify shared audio resources
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/fetch-release-resources.py
+      - name: Build and verify native archive
+        run: python scripts/package-release.py --target ${{ matrix.target }} --output-dir .local/ci-release
+      - name: Verify bundled audio discovery and decode every clip
+        env:
+          OXIDE_RELEASE_ROOT: ${{ github.workspace }}/.local/ci-release/stage
+        run: cargo test --locked -p oxide-client bundled_audio_loads_standalone -- --ignored
+      - name: Upload binary release attachments only
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: .local/ci-release/public/*
+          if-no-files-found: error
+          retention-days: 14
+
+  collect:
+    name: Collect verified release attachments
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: .local/downloads
+      - name: Verify platform checksums and collect all four packages
+        run: python scripts/collect-release.py .local/downloads .local/release-attachments
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oxide-release-attachments
+          path: .local/release-attachments/*
+          if-no-files-found: error
+          retention-days: 14

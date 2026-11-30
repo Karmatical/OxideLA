@@ -1,0 +1,522 @@
+#[test]
+fn data_paths_ignore_checkout() {
+    let home = std::env::temp_dir().join("oxide-home-fixture");
+    let env = |key: &str| match key {
+        "HOME" => Some(home.clone()),
+        _ => None,
+    };
+    let none = |_: &Path| false;
+    assert_eq!(
+        data_root("macos", env, none),
+        home.join("Library/Application Support/OxideClient")
+    );
+    assert_eq!(
+        data_root("linux", env, none),
+        home.join(".local/share/oxide-client")
+    );
+    let explicit = std::env::temp_dir().join("launcher-game-fixture");
+    for os in ["windows", "macos", "linux"] {
+        assert_eq!(
+            data_root(
+                os,
+                |key| if key == "OXIDE_HOME" {
+                    Some(explicit.clone())
+                } else {
+                    env(key)
+                },
+                none
+            ),
+            explicit
+        );
+    }
+    let xdg = std::env::temp_dir().join("xdg-data-fixture");
+    assert_eq!(
+        data_root(
+            "linux",
+            |key| if key == "XDG_DATA_HOME" {
+                Some(xdg.clone())
+            } else {
+                env(key)
+            },
+            none
+        ),
+        xdg.join("oxide-client")
+    );
+    assert_eq!(
+        data_root(
+            "linux",
+            |key| {
+                if key == "OXIDE_HOME" || key == "XDG_DATA_HOME" {
+                    Some("relative".into())
+                } else {
+                    env(key)
+                }
+            },
+            none
+        ),
+        home.join(".local/share/oxide-client")
+    );
+    assert_eq!(
+        data_root(
+            "windows",
+            |key| if key == "LOCALAPPDATA" {
+                Some(home.clone())
+            } else {
+                None
+            },
+            none
+        ),
+        home.join("OxideClient")
+    );
+}
+#[test]
+fn data_paths_keep_hydra_data() {
+    let home = std::env::temp_dir().join("oxide-home-fixture");
+    let env = |key: &str| (key == "HOME").then(|| home.clone());
+    let legacy = home.join(".local/share/hydra-client");
+    assert_eq!(data_root("linux", env, |path| path == legacy), legacy);
+    assert_eq!(
+        data_root("macos", env, |path| path.ends_with("HydraClient")),
+        home.join("Library/Application Support/HydraClient")
+    );
+    // Once an Oxide folder exists it wins.
+    assert_eq!(
+        data_root("linux", env, |_| true),
+        home.join(".local/share/oxide-client")
+    );
+    let launcher = std::env::temp_dir().join("launcher-game-fixture");
+    let old_launcher = |key: &str| (key == "HYDRA_HOME").then(|| launcher.clone());
+    assert_eq!(data_root("windows", old_launcher, |_| false), launcher);
+}
+#[test]
+fn menu_logo_migrates_and_round_trips() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-menu-logo-{}.txt", std::process::id()));
+    std::fs::write(
+        &path,
+        "unknown:keep\nmenu_logo:invalid\nclassic_logo_text:broken\n",
+    )?;
+    let mut options = Settings::load(&path);
+    assert_eq!(options.menu_logo, MenuLogo::Original);
+    assert_eq!(options.classic_logo_text, "oxide");
+    options.classic_logo_text = "My Server 173!".into();
+    for expected in [MenuLogo::Classic, MenuLogo::Oxide, MenuLogo::Original] {
+        options.change(Setting::MenuLogo);
+        assert_eq!(options.menu_logo, expected);
+        options.save(&path)?;
+        assert_eq!(Settings::load(&path), options);
+    }
+    assert!(std::fs::read_to_string(&path)?.contains("unknown:keep"));
+    assert_eq!(logo_text("\n§☃\t"), "oxide");
+    assert_eq!(logo_text(&"A".repeat(100)), "A".repeat(20));
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+use super::*;
+
+#[test]
+fn minimap_defaults_respect_saved() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-map-indicator-{}.txt", std::process::id()));
+    std::fs::write(
+        &path,
+        "map_radar:false\nmap_radar_unannounced:false\nmap_radar_categories:62\n",
+    )?;
+    let defaults = Settings::default();
+    assert!(defaults.map_radar && defaults.map_radar_unannounced);
+    assert_eq!(defaults.map_radar_categories, crate::minimap::RADAR_PLAYER);
+    assert_eq!(
+        defaults.label(Setting::MapPlayerMarkerShape),
+        "Player indicator: Arrow"
+    );
+    assert_eq!(
+        defaults.label(Setting::MapPlayerMarkerColor),
+        "Indicator colour: Red"
+    );
+
+    let mut saved = Settings::load(&path);
+    assert!(!saved.map_radar && !saved.map_radar_unannounced);
+    assert_eq!(saved.map_radar_categories, crate::minimap::RADAR_ALL);
+    saved.change(Setting::MapPlayerMarkerShape);
+    saved.change(Setting::MapPlayerMarkerColor);
+    saved.save(&path)?;
+    assert_eq!(Settings::load(&path), saved);
+    assert_eq!(
+        saved.label(Setting::MapPlayerMarkerShape),
+        "Player indicator: Chevron"
+    );
+    assert_eq!(
+        saved.label(Setting::MapPlayerMarkerColor),
+        "Indicator colour: Orange"
+    );
+    saved.cycle_player_marker(Setting::MapPlayerMarkerShape, false);
+    saved.cycle_player_marker(Setting::MapPlayerMarkerShape, false);
+    saved.cycle_player_marker(Setting::MapPlayerMarkerColor, false);
+    saved.cycle_player_marker(Setting::MapPlayerMarkerColor, false);
+    assert_eq!(
+        saved.label(Setting::MapPlayerMarkerShape),
+        "Player indicator: Head Arrow"
+    );
+    assert_eq!(
+        saved.label(Setting::MapPlayerMarkerColor),
+        "Indicator colour: White"
+    );
+    saved.save(&path)?;
+    assert_eq!(Settings::load(&path), saved);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn performance_options_round_trip() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-performance-{}.txt", std::process::id()));
+    std::fs::write(&path, "unknown:keep\n")?;
+    let mut options = Settings::load(&path);
+    assert_eq!(options.mesh_threads, 0);
+    assert_eq!(options.local_chunk_limit(), 15);
+    assert!(!options.prefer_integrated_gpu);
+    assert!(options.clouds && options.entity_shadows);
+    assert_eq!(options.render_scale, 100);
+    for setting in [
+        Setting::MeshThreads,
+        Setting::ChunkBudget,
+        Setting::GpuPreference,
+        Setting::Clouds,
+        Setting::EntityShadows,
+        Setting::RenderScale,
+    ] {
+        options.change(setting);
+    }
+    options.save(&path)?;
+    let saved = Settings::load(&path);
+    std::fs::remove_file(path)?;
+    assert_eq!(saved.mesh_threads, 1);
+    assert_eq!(saved.local_chunk_limit(), 9);
+    assert!(saved.prefer_integrated_gpu);
+    assert!(!saved.clouds && !saved.entity_shadows);
+    assert_eq!(saved.render_scale, 85);
+    Ok(())
+}
+
+#[test]
+fn graphics_slider_applies_levels() {
+    let mut options = Settings {
+        mesh_threads: 3,
+        ..Default::default()
+    };
+    assert_eq!(
+        options.label(Setting::GraphicsQuality),
+        "Graphics Quality: Ultra"
+    );
+    for (index, level) in GRAPHICS_LEVELS.iter().enumerate() {
+        let position = index as f32 / 3.;
+        options.set_slider(Setting::GraphicsQuality, position);
+        assert_eq!(options.graphics_level(), Some(index));
+        assert_eq!(options.slider(Setting::GraphicsQuality), Some(position));
+        assert_eq!(options.render_scale, level.resolution);
+    }
+    options.change(Setting::Clouds);
+    assert_eq!(
+        options.label(Setting::GraphicsQuality),
+        "Graphics Quality: Custom"
+    );
+    assert_eq!(options.mesh_threads, 3);
+    assert!(!options.prefer_integrated_gpu);
+}
+
+#[test]
+fn backend_persists_and_recovers() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-backend-{}.txt", std::process::id()));
+    std::fs::write(&path, "unknown:keep\ngraphics_backend:invalid\n")?;
+    let mut options = Settings::load(&path);
+    assert_eq!(options.graphics_backend, GraphicsBackend::Auto);
+    for backend in [
+        GraphicsBackend::Vulkan,
+        GraphicsBackend::Dx12,
+        GraphicsBackend::Metal,
+        GraphicsBackend::OpenGl,
+        GraphicsBackend::Auto,
+    ] {
+        options.graphics_backend = backend;
+        options.save(&path)?;
+        let expected = backend.available_or_auto(wgpu::Instance::enabled_backend_features());
+        assert_eq!(Settings::load(&path).graphics_backend, expected);
+    }
+    assert!(std::fs::read_to_string(&path)?.contains("unknown:keep"));
+    use wgpu::Backends as B;
+    let cycle = |enabled: B| {
+        let mut seen = vec![GraphicsBackend::Auto];
+        while let next @ (GraphicsBackend::Vulkan
+        | GraphicsBackend::Dx12
+        | GraphicsBackend::Metal
+        | GraphicsBackend::OpenGl) = seen.last().unwrap().next(enabled)
+        {
+            seen.push(next);
+        }
+        seen.into_iter()
+            .map(GraphicsBackend::label)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        cycle(B::VULKAN | B::DX12 | B::GL),
+        ["Auto", "Vulkan", "DX12", "OpenGL"]
+    );
+    assert_eq!(cycle(B::VULKAN | B::GL), ["Auto", "Vulkan", "OpenGL"]);
+    assert_eq!(cycle(B::METAL), ["Auto", "Metal"]);
+    assert_eq!(
+        GraphicsBackend::Vulkan.available_or_auto(B::METAL),
+        GraphicsBackend::Auto
+    );
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn osm_cosmetics_toggle_persists() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-osm-options-{}.txt", std::process::id()));
+    let mut options = Settings::load(&path);
+    assert!(!options.disable_osm_cosmetics);
+    options.change(Setting::DisableOsmCosmetics);
+    options.save(&path)?;
+    assert!(Settings::load(&path).disable_osm_cosmetics);
+    assert_eq!(
+        options.label(Setting::DisableOsmCosmetics),
+        "Show OSM Cosmetics: OFF"
+    );
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+#[test]
+fn f3_panel_defaults_off() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-f3-options-{}.txt", std::process::id()));
+    let mut options = Settings::load(&path);
+    assert!(!options.debug_performance);
+    assert_eq!(
+        options.label(Setting::DebugPerformance),
+        "F3 Performance Panel: OFF"
+    );
+    options.change(Setting::DebugPerformance);
+    options.save(&path)?;
+    assert!(Settings::load(&path).debug_performance);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+#[test]
+fn flight_bindings_migrate() -> Result<()> {
+    let path =
+        std::env::temp_dir().join(format!("oxide-flight-options-{}.txt", std::process::id()));
+    std::fs::write(&path, "key_10:ControlLeft\nkey_11:ShiftLeft\n")?;
+    let mut options = Settings::load(&path);
+    assert_eq!(options.bindings[10], KeyCode::KeyR);
+    assert_eq!(options.bindings[11], KeyCode::Tab);
+    assert_eq!(options.flight_speed, 10);
+    options.bindings[10] = KeyCode::KeyV;
+    options.flight_speed = 25;
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path), options);
+    let speeds: Vec<u16> = (1..=5).chain((10..=100).step_by(5)).collect();
+    options.flight_speed = 1;
+    options.adjust_flight_speed(false);
+    assert_eq!(options.flight_speed, 1);
+    for &expected in &speeds {
+        assert_eq!(options.flight_speed, expected);
+        options.save(&path)?;
+        assert_eq!(Settings::load(&path).flight_speed, expected);
+        options.adjust_flight_speed(true);
+    }
+    assert_eq!(options.flight_speed, 100);
+    for &expected in speeds.iter().rev() {
+        assert_eq!(options.flight_speed, expected);
+        options.adjust_flight_speed(false);
+    }
+    assert_eq!(options.flight_speed, 1);
+    std::fs::write(&path, "flight_speed:0\n")?;
+    assert_eq!(Settings::load(&path).flight_speed, 1);
+    // Options saved before the rename to Oxide keep their rebound flight keys.
+    std::fs::write(&path, "hydra_flight_bindings:true\nkey_10:KeyV\n")?;
+    let options = Settings::load(&path);
+    assert_eq!(options.bindings[10], KeyCode::KeyV);
+    options.save(&path)?;
+    let saved = std::fs::read_to_string(&path)?;
+    assert!(saved.contains("oxide_flight_bindings:true") && !saved.contains("hydra_"));
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+#[test]
+fn minimap_keys_bind_and_migrate() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-map-keys-{}.txt", std::process::id()));
+    // Drop was on M before the minimap menu could move: Drop keeps it.
+    std::fs::write(&path, "oxide_flight_bindings:true\nkey_7:KeyM\n")?;
+    let mut options = Settings::load(&path);
+    let [menu, zoom, large, waypoint] = [13, 14, 15, 16].map(|i| options.bindings[i]);
+    assert_eq!(options.command_key(KeyCode::KeyM), Some(KeyCode::KeyQ));
+    assert_eq!(menu, KeyCode::KeyB);
+    assert_eq!(options.command_key(KeyCode::KeyB), Some(KeyCode::KeyM));
+    assert_eq!(
+        [zoom, large, waypoint],
+        [KeyCode::KeyZ, KeyCode::KeyX, KeyCode::KeyC]
+    );
+    options.bind(16, KeyCode::KeyN);
+    assert_eq!(options.command_key(KeyCode::KeyN), Some(KeyCode::KeyC));
+    assert_eq!(options.command_key(KeyCode::KeyC), None);
+    options.save(&path)?;
+    let saved = Settings::load(&path);
+    assert_eq!(saved.bindings[16], KeyCode::KeyN);
+    assert_eq!(saved.bindings[13], KeyCode::KeyB);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+#[test]
+fn chat_and_zoom_keep_bindings() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-chat-zoom-{}.txt", std::process::id()));
+    std::fs::write(&path, "key_8:ControlLeft\n")?;
+    let mut options = Settings::load(&path);
+    assert_eq!(options.chat_scale, 100);
+    assert!(options.smooth_zoom);
+    assert_eq!(
+        options.command_key(KeyCode::ControlLeft),
+        Some(KeyCode::KeyT)
+    );
+    assert_eq!(options.bindings[ZOOM_BINDING], KeyCode::ControlRight);
+    std::fs::write(&path, "key_0:ControlRight\nkey_1:KeyB\nkey_8:ControlLeft\n")?;
+    let fallback = Settings::load(&path);
+    assert_eq!(fallback.bindings[ZOOM_BINDING], KeyCode::KeyG);
+    assert_eq!(fallback.command_key(KeyCode::KeyC), Some(KeyCode::KeyC));
+    options.bind(CHAT_BINDING, KeyCode::KeyY);
+    options.bind(ZOOM_BINDING, KeyCode::KeyV);
+    assert_eq!(options.command_key(KeyCode::KeyY), Some(KeyCode::KeyT));
+    assert_eq!(options.command_key(KeyCode::KeyT), None);
+    assert_eq!(options.command_key(KeyCode::Slash), Some(KeyCode::Slash));
+    assert_eq!(
+        options.command_key(KeyCode::KeyV),
+        Some(KeyCode::ControlLeft)
+    );
+    options.set_slider(Setting::ChatScale, -1.);
+    assert_eq!(options.chat_scale, 50);
+    options.set_slider(Setting::ChatScale, 2.);
+    assert_eq!(options.chat_scale, 150);
+    options.set_slider(Setting::ChatScale, 0.75);
+    options.change(Setting::SmoothZoom);
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path), options);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+#[test]
+fn fov_slider_limits_and_saved_value() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-fov-{}.txt", std::process::id()));
+    let mut options = Settings::default();
+    assert_eq!(options.fov, 70);
+    assert_eq!(options.hand_fov, 70);
+    for (value, degrees) in [(-1., 30), (0.5, 70), (2., 110)] {
+        options.set_slider(Setting::Fov, value);
+        assert_eq!(options.fov, degrees);
+        assert_eq!(
+            options.label(Setting::Fov),
+            if degrees == 110 {
+                "FOV: Quake Pro".into()
+            } else {
+                format!("FOV: {degrees}")
+            }
+        );
+        options.set_slider(Setting::HandFov, value);
+        assert_eq!(options.hand_fov, degrees);
+    }
+    options.set_slider(Setting::Fov, 0.75);
+    options.set_slider(Setting::HandFov, 0.25);
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path).fov, 90);
+    assert_eq!(Settings::load(&path).hand_fov, 50);
+    std::fs::write(&path, "fov:999\n")?;
+    assert_eq!(Settings::load(&path).fov, 110);
+    std::fs::write(&path, "fov:0\n")?;
+    assert_eq!(Settings::load(&path).fov, 30);
+    assert_eq!(
+        Settings::load(&path).hand_fov,
+        70,
+        "old options get the default arm FOV"
+    );
+    std::fs::write(&path, "hand_fov:999\n")?;
+    assert_eq!(Settings::load(&path).hand_fov, 110);
+    std::fs::write(&path, "hand_fov:0\n")?;
+    assert_eq!(Settings::load(&path).hand_fov, 30);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+#[test]
+fn brightness_slider_range_and_save() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-brightness-{}.txt", std::process::id()));
+    let mut options = Settings::default();
+    assert_eq!(options.gamma, 0, "Moody is the default");
+    assert_eq!(options.slider(Setting::Brightness), Some(0.));
+    for (value, gamma, label) in [
+        (-1., 0, "Brightness: Moody"),
+        (0.5, 50, "Brightness: +50%"),
+        (0.994, 99, "Brightness: +99%"),
+        (2., 100, "Brightness: Bright"),
+    ] {
+        options.set_slider(Setting::Brightness, value);
+        assert_eq!(options.gamma, gamma);
+        assert_eq!(options.label(Setting::Brightness), label);
+    }
+    options.change(Setting::Brightness);
+    assert_eq!(options.gamma, 0, "the click cycle wraps");
+    options.change(Setting::Brightness);
+    assert_eq!(options.gamma, 25);
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path).gamma, 25);
+    std::fs::write(
+        &path,
+        "gamma:255
+",
+    )?;
+    assert_eq!(Settings::load(&path).gamma, 100);
+    std::fs::write(
+        &path, "fov:70
+",
+    )?;
+    assert_eq!(Settings::load(&path).gamma, 0);
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+#[test]
+fn options_round_trip_and_invalid_values() -> Result<()> {
+    let p = std::env::temp_dir().join(format!("oxide-options-{}.txt", std::process::id()));
+    std::fs::write(
+        &p,
+        "unknown:keep\nao:false\nparticles:255\nvsync:nonsense\nchunk_uploads:0\n",
+    )?;
+    let mut s = Settings::load(&p);
+    assert_eq!(s.cloud_height, 108);
+    assert!(!s.smooth_lighting);
+    assert!(s.vsync);
+    assert!(s.debug_watermark);
+    assert_eq!(s.particles, 2);
+    assert_eq!(s.chunk_uploads, 1);
+    for setting in Setting::GENERAL
+        .into_iter()
+        .chain(Setting::VIDEO)
+        .chain(Setting::PERFORMANCE)
+        .chain(Setting::OXIDE)
+        .chain(Setting::MULTIPLAYER)
+    {
+        s.change(setting);
+    }
+    s.set_slider(Setting::CloudHeight, -1.);
+    assert_eq!(s.cloud_height, 108);
+    s.set_slider(Setting::CloudHeight, 2.);
+    assert_eq!(s.cloud_height, 256);
+    s.set_slider(Setting::CloudHeight, 0.5);
+    assert_eq!(s.cloud_height, 182);
+    assert_eq!(s.slider(Setting::CloudHeight), Some(0.5));
+    s.bind(0, KeyCode::KeyS);
+    assert_eq!(s.bindings[1], KeyCode::KeyW);
+    s.texture_pack = "/test/a: b.zip".into();
+    s.save(&p)?;
+    assert_eq!(Settings::load(&p), s);
+    assert!(std::fs::read_to_string(&p)?.contains("unknown:keep"));
+    std::fs::write(&p, "cloud_height:9999\n")?;
+    assert_eq!(Settings::load(&p).cloud_height, 256);
+    std::fs::write(&p, "cloud_height:64\n")?;
+    assert_eq!(Settings::load(&p).cloud_height, 108);
+    std::fs::remove_file(p)?;
+    Ok(())
+}

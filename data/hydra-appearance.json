@@ -1,0 +1,14 @@
+{
+  "reference_jar_sha256": "c802a4f55f431cb0ba0c2d684a78152eb96b4d705aab906a296eeba32ac5e6ef",
+  "checked_on": "2026-11-12",
+  "skin_endpoint": "https://micro.os-mc.net/cosmetics/skin/<username>",
+  "cloak_endpoint": "https://micro.os-mc.net/cosmetics/cloak/<username>",
+  "perk_endpoint": "https://micro.os-mc.net/profile_service/perks/of/<username>",
+  "classic_animation_perk": "classic_anim",
+  "override_behavior_status": "implemented",
+  "classic_walk_numeric_status": "verified",
+  "classic_walk_trace": "hydra-walking.csv",
+  "classic_walk_samples": 48,
+  "classic_walk_part_rows": 288,
+  "scope": "Executed model angles/pivots including idle overlay; entire renderer and live customized accounts are not declared verified."
+}

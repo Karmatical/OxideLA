@@ -1,0 +1,13 @@
+/target/
+/upstream/
+/.local/
+graphify-out/
+*.log
+.DS_Store
+Thumbs.db
+__pycache__/
+*.code-workspace
+.idea/
+.claude/
+AGENTS.md
+CLAUDE.md

@@ -1,0 +1,89 @@
+//! Camera-facing Beta player labels: 64 blocks, 32 while sneaking, no own label.
+use crate::{
+    entities::{Entities, Kind},
+    mesh::Mesh,
+};
+use glam::{DVec3, Mat4, Vec3, Vec4};
+use web_time::Instant;
+pub fn build(
+    entities: &Entities,
+    now: Instant,
+    origin: DVec3,
+    forward: Vec3,
+    widths: &[u8; 256],
+) -> (Mesh, Mesh) {
+    let mut ghost = Mesh::default();
+    let mut visible = Mesh::default();
+    let right = forward.cross(Vec3::Y).normalize_or_zero();
+    let up = right.cross(forward).normalize_or_zero();
+    for entity in entities.tracked.values() {
+        if entity.dying() {
+            continue;
+        }
+        let Kind::Player(name) = &entity.kind else {
+            continue;
+        };
+        if entity.byte(0) & 0x20 != 0 || name.is_empty() {
+            continue;
+        }
+        let sneak = entity.byte(0) & 2 != 0;
+        let position = entity.transform(now).0;
+        let distance = if sneak { 32. } else { 64. };
+        if position.distance_squared(origin) >= distance * distance {
+            continue;
+        }
+        let mut b = crate::hud::Builder {
+            mesh: Mesh::default(),
+            scale: 1.,
+            glyph_widths: widths,
+        };
+        let width = b.width(name);
+        b.alpha([-width / 2. - 1., -1., width + 2., 9.], [0.; 3], 0.25);
+        let background = b.mesh.vertices.len();
+        b.text_plain(name, -width / 2., 0., [1.; 3]);
+        let scale = 1.6 / 60.;
+        let pos = (position - origin).as_vec3()
+            + Vec3::Y
+                * if entity.sleeping.is_some() {
+                    0.6
+                } else if sneak {
+                    2.3 - 0.125
+                } else {
+                    2.3
+                };
+        let frame = Mat4::from_cols(
+            (right * scale).extend(0.),
+            (-up * scale).extend(0.),
+            (-forward * scale).extend(0.),
+            Vec4::new(pos.x, pos.y, pos.z, 1.),
+        );
+        for (i, v) in b.mesh.vertices.iter_mut().enumerate() {
+            v.position = frame
+                .transform_point3(Vec3::from_array(v.position))
+                .to_array();
+            if i >= background {
+                v.mode = 13.;
+                // RenderPlayer.renderName: colour 0x20FFFFFF, an eighth of full alpha.
+                v.shade = if sneak { 0.125 } else { 1. };
+            }
+        }
+        if !sneak {
+            let mut faint = b.mesh.clone();
+            for v in &mut faint.vertices[background..] {
+                v.shade = 0.125;
+            }
+            ghost.append(faint);
+            // The background is drawn once, in the faint pass.
+            visible.append(Mesh {
+                vertices: b.mesh.vertices,
+                indices: b.mesh.indices.into_iter().skip(6).collect(),
+            });
+        } else {
+            visible.append(b.mesh);
+        }
+    }
+    (ghost, visible)
+}
+
+#[cfg(test)]
+mod tests;
