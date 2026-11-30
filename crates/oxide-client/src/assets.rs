@@ -313,21 +313,57 @@ impl UiAssets {
             }
         }
     }
+    /// Widths for a texture pack's own font, after removing the left margin its cells share.
+    ///
+    /// FontRenderer measures only a glyph's right edge and draws it from the left of its cell,
+    /// so empty columns left of the ink become extra spacing. Vanilla's printable glyphs all
+    /// start in column 0; packs that pad their cells (Legacypack's are 5/48 of a cell in) would
+    /// otherwise get roughly twice Beta's one-pixel gap. Only the margin every printable glyph
+    /// has is removed, so offsets within the font (a glyph set further in, box drawing) stay.
+    ///
+    /// An advance is the whole pixels of ink plus one: a partial last pixel of an HD glyph
+    /// sits in the gap rather than widening it, which is how such packs are meant to look.
+    /// Padded fonts also get a narrower space (see the end).
     fn measure_pack_font(&mut self) {
-        let font = &self.layers[3];
+        const PRINTABLE: std::ops::Range<u32> = 33..127;
+        let font = &mut self.layers[3];
         let (cell_width, cell_height) = (font.width() / 16, font.height() / 16);
+        let origin = |code: u32| (code % 16 * cell_width, code / 16 * cell_height);
+        // Only texels the font shader keeps (unorm 26/255 and up) count as ink,
+        // so faint pack fringes neither widen nor offset glyphs.
+        let ink = |font: &RgbaImage, code: u32, x: u32| {
+            let (ox, oy) = origin(code);
+            (0..cell_height).any(|y| font.get_pixel(ox + x, oy + y)[3] >= 26)
+        };
+        let left_edge = |font: &RgbaImage, code| (0..cell_width).find(|&x| ink(font, code, x));
+        let margin = PRINTABLE
+            .filter_map(|code| left_edge(font, code))
+            .min()
+            .unwrap_or(0);
         for code in 0..256 {
-            // Only texels the font shader keeps (unorm 26/255 and up) count as ink,
-            // so faint pack fringes don't widen every glyph.
-            let right = (0..cell_width).rev().find(|&x| {
-                (0..cell_height).any(|y| {
-                    font.get_pixel(code % 16 * cell_width + x, code / 16 * cell_height + y)[3] >= 26
-                })
-            });
+            // Never past a glyph's own ink, for ones outside ASCII drawn further left.
+            let shift = left_edge(font, code).unwrap_or(0).min(margin);
+            if shift > 0 {
+                let (ox, oy) = origin(code);
+                for y in oy..oy + cell_height {
+                    for x in 0..cell_width {
+                        let moved = if x + shift < cell_width {
+                            *font.get_pixel(ox + x + shift, y)
+                        } else {
+                            Rgba([0; 4])
+                        };
+                        font.put_pixel(ox + x, y, moved);
+                    }
+                }
+            }
+            let right = (0..cell_width).rev().find(|&x| ink(font, code, x));
             self.glyph_widths[code as usize] =
-                right.map_or(1, |x| ((x + 1) * 8).div_ceil(cell_width) as u8 + 1);
+                right.map_or(1, |x| ((x + 1) * 8 / cell_width) as u8 + 1);
         }
-        self.glyph_widths[32] = 4;
+        // Fonts drawn into padded cells (half a pixel or more) are built for a 2-pixel space,
+        // which is how they are spaced in the clients they are made for; others keep Beta's 4.
+        let padded = margin * 16 >= cell_width;
+        self.glyph_widths[32] = if padded { 2 } else { 4 };
     }
 
     fn replace(&mut self, index: usize, pixels: RgbaImage) -> Result<()> {

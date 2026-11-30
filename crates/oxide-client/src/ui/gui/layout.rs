@@ -176,7 +176,7 @@ fn credits_buttons(add: &mut Add<'_>, w: f32, h: f32) {
     // Below the contributors, with the other third-party credits; wider, for its long URL.
     add(
         [x - 145., 132., 290., 25.],
-        "Legacypack by SpaceFrontier",
+        "Legacypack by nSpace",
         true,
         Action::OpenCredit("https://modrinth.com/resourcepack/legacypack"),
     );
@@ -835,7 +835,7 @@ fn missing_textures_buttons(add: &mut Add<'_>, w: f32, h: f32) {
     // Taller than the rest: two lines of colored text (`draw_two_line_button`).
     add(
         [x, y, 200., 30.],
-        "Use LegacyPack\nby SpaceFrontier",
+        "Use Legacypack\nby nSpace",
         true,
         Action::UseLegacyPack,
     );

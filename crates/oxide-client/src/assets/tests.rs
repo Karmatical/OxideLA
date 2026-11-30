@@ -130,13 +130,55 @@ fn font_metrics_use_blue_channel() -> Result<()> {
 }
 
 #[test]
+fn pack_font_cell_padding_is_not_spacing() {
+    // Legacypack's cells: glyphs start 5 of 48 texels in, with these spans of ink. Advances
+    // match the pack in a client that renders it as intended (GUI scale 3 screenshots).
+    let mut font = RgbaImage::new(768, 768);
+    let mut ink = |code: u32, columns: std::ops::Range<u32>| {
+        for x in columns {
+            font.put_pixel(code % 16 * 48 + x, code / 16 * 48 + 20, Rgba([255; 4]));
+        }
+    };
+    ink(u32::from(b'G'), 5..41); // 6 pixels
+    ink(u32::from(b'W'), 5..42); // 6.17
+    ink(u32::from(b'd'), 5..38); // 5.5
+    ink(u32::from(b'_'), 5..27); // 3.67
+    ink(u32::from(b'l'), 5..18); // 2.17
+    // Set one texel further in than the rest, as in the pack; that offset is kept.
+    ink(u32::from(b'O'), 6..42);
+    // Centered in its cell: it loses the shared margin and no more.
+    ink(179, 20..28);
+    let mut ui = UiAssets::default();
+    ui.layers[3] = font;
+    ui.measure_pack_font();
+    // Whole pixels of ink plus Beta's one-pixel gap, and a 2-pixel space for padded cells.
+    let width = |c: u8| ui.glyph_widths[usize::from(c)];
+    assert_eq!(
+        [b'G', b'W', b'd', b'_', b'l', b'O', b' '].map(width),
+        [7, 7, 6, 4, 3, 7, 2]
+    );
+    let font = &ui.layers[3];
+    let row = |code: u32| {
+        (0..48)
+            .filter(|&x| font.get_pixel(code % 16 * 48 + x, code / 16 * 48 + 20)[3] > 0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(row(u32::from(b'G')), (0..36).collect::<Vec<_>>());
+    assert_eq!(row(u32::from(b'O')), (1..37).collect::<Vec<_>>());
+    assert_eq!(row(179), (15..23).collect::<Vec<_>>());
+}
+
+#[test]
 fn packs_overlay_and_restore_default() -> Result<()> {
     let root = test_root("resources")?;
     let path = root.join("partial.zip");
     let base = Atlas::preview();
     let blue = RgbaImage::from_pixel(512, 512, Rgba([0, 0, 255, 255]));
     let mut pack_font = RgbaImage::new(512, 512);
-    // A black, opaque HD glyph must contribute to the advance width.
+    // A black, opaque HD glyph must contribute to the advance width; it spans columns 1..=30
+    // of its 32-texel cell, so it moves one texel left before it is measured. A quarter-pixel
+    // margin is not padding, so the space stays Beta's.
+    pack_font.put_pixel(33, 128, Rgba([0, 0, 0, 255]));
     pack_font.put_pixel(62, 128, Rgba([0, 0, 0, 255]));
     // A near-invisible fringe the shader discards must not.
     pack_font.put_pixel(95, 128, Rgba([0, 0, 0, 2]));
@@ -167,8 +209,13 @@ fn packs_overlay_and_restore_default() -> Result<()> {
             .iter()
             .all(|image| image.dimensions() == (512, 512))
     );
-    assert_eq!(selected.ui.layers[3], pack_font);
-    assert_eq!(selected.ui.glyph_widths[65], 9);
+    let mut aligned = RgbaImage::new(512, 512);
+    aligned.put_pixel(32, 128, Rgba([0, 0, 0, 255]));
+    aligned.put_pixel(61, 128, Rgba([0, 0, 0, 255]));
+    aligned.put_pixel(95, 128, Rgba([0, 0, 0, 2]));
+    assert_eq!(selected.ui.layers[3], aligned);
+    // 30 of 32 texels: 7.5 pixels of ink, so 7 plus the gap.
+    assert_eq!(selected.ui.glyph_widths[65], 8);
     assert_eq!(selected.ui.glyph_widths[66], 1);
     assert_eq!(selected.ui.glyph_widths[32], 4);
     assert_ne!(selected.ui.glyph_widths, base.ui.glyph_widths);

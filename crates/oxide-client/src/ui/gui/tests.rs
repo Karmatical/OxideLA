@@ -1545,7 +1545,7 @@ fn missing_textures_buttons_fit_and_offer_legacypack() {
     let (w, h) = (320., 240.);
     let bs = buttons(&gui, w, h);
     assert_eq!(bs[0].action, Action::UseLegacyPack);
-    assert_eq!(bs[0].label, "Use LegacyPack\nby SpaceFrontier");
+    assert_eq!(bs[0].label, "Use Legacypack\nby nSpace");
     assert_eq!(
         gui.click([160., 165.], (320, 240)),
         Some(Action::UseLegacyPack)
