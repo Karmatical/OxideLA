@@ -3,6 +3,8 @@
 
 pub mod audio_assets;
 pub mod legacy_vorbis;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sound_download;
 pub mod sound_rules;
 pub mod spatial_audio;
 pub mod world_audio;
