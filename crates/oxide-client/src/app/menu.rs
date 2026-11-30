@@ -204,11 +204,77 @@ impl App {
         }
         Ok(())
     }
+    /// Leave the missing-textures screen once textures exist: the default pack if it has
+    /// arrived (downloading it again when `download` is set), else the first added pack with
+    /// its own terrain. Returns whether the game can continue.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn retry_textures(&mut self, download: bool) -> Result<bool> {
+        if download && let Err(error) = assets::default_textures::ensure(settings::offline()) {
+            self.gui.textures_problem = format!("{error:#}");
+        }
+        if self.base_atlas.missing_textures && assets::default_textures::ready() {
+            let base = Atlas::load(self.options.assets.as_deref(), false)?;
+            if !base.missing_textures {
+                self.base_atlas = base;
+            }
+        }
+        self.refresh_texture_packs()?;
+        let usable = if !self.base_atlas.missing_textures {
+            Some(self.gui.selected.unwrap_or(0))
+        } else {
+            self.gui
+                .packs
+                .iter()
+                .position(|pack| pack.path.as_deref().is_some_and(assets::pack_has_terrain))
+        };
+        let Some(index) = usable else {
+            return Ok(false);
+        };
+        self.select_texture_pack(index)?;
+        if self.atlas.missing_textures {
+            return Ok(false);
+        }
+        self.gui.textures_problem.clear();
+        self.gui.settings_error.clear();
+        self.gui.screen = gui::Screen::Main;
+        Ok(true)
+    }
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn retry_textures(&mut self, _download: bool) -> Result<bool> {
+        Ok(false)
+    }
+    /// Select a bundled pack (installing it) and leave the missing-textures screen.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn use_bundled_pack(&mut self, bundled: &assets::bundled_packs::BundledPack) -> Result<()> {
+        let path = bundled.path();
+        self.refresh_texture_packs()?;
+        let index = self
+            .gui
+            .packs
+            .iter()
+            .position(|pack| pack.path.as_deref() == Some(path.as_path()))
+            .with_context(|| format!("{} is not in the texture pack list", bundled.name))?;
+        self.select_texture_pack(index)?;
+        anyhow::ensure!(
+            !self.atlas.missing_textures,
+            "{} could not be loaded",
+            bundled.name
+        );
+        self.gui.textures_problem.clear();
+        self.gui.settings_error.clear();
+        self.gui.screen = gui::Screen::Main;
+        Ok(())
+    }
     fn select_texture_pack(&mut self, selected: usize) -> Result<()> {
         let Some(pack) = self.gui.packs.get(selected) else {
             return Ok(());
         };
         let path = pack.path.clone();
+        // Bundled packs are listed before they are installed.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(bundled) = path.as_deref().and_then(assets::bundled_packs::find) {
+            bundled.install()?;
+        }
         let atlas = if let Some(path) = &path {
             self.base_atlas.clone().with_pack(path)?
         } else {
@@ -625,15 +691,20 @@ impl App {
             Action::OpenPackFolder => {
                 let path = assets::texture_pack_folder();
                 std::fs::create_dir_all(&path)?;
-                #[cfg(target_os = "windows")]
-                std::process::Command::new("explorer.exe")
-                    .arg(&path)
-                    .spawn()?;
-                #[cfg(target_os = "macos")]
-                std::process::Command::new("open").arg(&path).spawn()?;
-                #[cfg(all(unix, not(target_os = "macos")))]
-                std::process::Command::new("xdg-open").arg(&path).spawn()?;
+                open_folder(&path)?;
             }
+            Action::RetryTextures => {
+                if !self.retry_textures(true)? {
+                    anyhow::bail!(
+                        "No texture pack with terrain.png was found in {}",
+                        assets::texture_pack_folder().display()
+                    );
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::UseLegacyPack => self.use_bundled_pack(&assets::bundled_packs::LEGACYPACK)?,
+            #[cfg(target_arch = "wasm32")]
+            Action::UseLegacyPack => {}
             Action::PackDone => {
                 self.select_texture_pack(self.gui.selected.unwrap_or(0))?;
                 self.gui.close_texture_packs();
@@ -1136,4 +1207,78 @@ impl App {
             }
         }
     }
+}
+
+/// Show `path` in the system file manager. Never hands it to a generic opener such as
+/// xdg-open, which may give folders to a browser or an editor.
+fn open_folder(path: &std::path::Path) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    std::process::Command::new("explorer.exe")
+        .arg(path)
+        .spawn()?;
+    // Finder always owns folders.
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("open")
+        .arg("-a")
+        .arg("Finder")
+        .arg(path)
+        .spawn()?;
+    #[cfg(all(unix, not(target_os = "macos")))]
+    open_folder_linux(path)?;
+    #[cfg(target_arch = "wasm32")]
+    let _ = path;
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_folder_linux(path: &std::path::Path) -> Result<()> {
+    use std::process::{Command, Stdio};
+    // org.freedesktop.FileManager1 is only implemented by file managers (Nautilus, Dolphin,
+    // Nemo, Thunar, Caja...), and D-Bus starts the desktop's own one if it isn't running.
+    if let Ok(uri) = url::Url::from_directory_path(path)
+        && Command::new("dbus-send")
+            .args([
+                "--session",
+                "--print-reply",
+                "--reply-timeout=5000",
+                "--dest=org.freedesktop.FileManager1",
+                "--type=method_call",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowFolders",
+                &format!("array:string:{uri}"),
+                "string:",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    {
+        return Ok(());
+    }
+    for manager in [
+        "nautilus",
+        "dolphin",
+        "nemo",
+        "thunar",
+        "caja",
+        "pcmanfm",
+        "pcmanfm-qt",
+        "spacefm",
+        "konqueror",
+    ] {
+        if Command::new(manager)
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    anyhow::bail!(
+        "No file manager was found; open {} yourself",
+        path.display()
+    )
 }

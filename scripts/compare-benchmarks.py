@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Merge and compare Oxide benchmark records (docs/BENCHMARK.md).
+"""Merge and compare Oxide benchmark records (DocOps docs/BENCHMARK.md).
 
 Reads record files or folders of them, drops invalid, aborted and unknown-schema
 records (unless --include-invalid), removes duplicate run IDs, and prints one row

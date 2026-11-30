@@ -1,5 +1,5 @@
 //! Files: std's filesystem natively. The browser has no filesystem, so the web build keeps an
-//! in-memory tree with the same calls, which the page saves to IndexedDB (docs/WEB.md).
+//! in-memory tree with the same calls, which the page saves to IndexedDB (DocOps docs/WEB.md).
 //! Code that may run on the web uses `crate::fs` and these path queries in place of
 //! `std::fs` and `Path::is_file`.
 

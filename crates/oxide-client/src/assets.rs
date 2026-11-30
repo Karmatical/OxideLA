@@ -1,13 +1,18 @@
 use std::{
     fs,
     fs::File,
-    io::{Cursor, Read, Seek},
+    io::{Read, Seek},
     path::{Path, PathBuf},
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use image::{Rgba, RgbaImage};
 use serde_json::Value;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod bundled_packs;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod default_textures;
 
 #[derive(Clone)]
 pub struct Atlas {
@@ -18,6 +23,9 @@ pub struct Atlas {
     pub ui: UiAssets,
     pub pack_icons: [RgbaImage; 2],
     pub animations: Vec<crate::texture_animation::PackAnimation>,
+    /// Nothing supplied a terrain atlas: the default pack is missing and no pack or
+    /// installation replaced it, so only the built-in fallbacks are showing.
+    pub missing_textures: bool,
 }
 
 pub(crate) const UI_FILES: [&str; 23] = [
@@ -116,23 +124,38 @@ impl Default for UiAssets {
             layers[1].put_pixel(7, i, Rgba([255; 4]));
             layers[1].put_pixel(i, 7, Rgba([255; 4]));
         }
-        let digits = [
-            [14, 17, 19, 21, 25, 17, 14],
-            [4, 12, 4, 4, 4, 4, 14],
-            [14, 17, 1, 2, 4, 8, 31],
-            [30, 1, 1, 14, 1, 1, 30],
-            [2, 6, 10, 18, 31, 2, 2],
-            [31, 16, 16, 30, 1, 1, 30],
-            [14, 16, 16, 30, 17, 17, 14],
-            [31, 1, 2, 4, 8, 8, 8],
-            [14, 17, 17, 14, 17, 17, 14],
-            [14, 17, 17, 15, 1, 1, 14],
-        ];
-        for (digit, rows) in digits.iter().enumerate() {
-            let code = digit as u32 + 48;
+        // Buttons (GuiButton's three 200x20 states) and an ASCII font, so menus such as the
+        // missing-textures screen stay readable when no texture pack is available.
+        for (top, fill) in [
+            (46, [44, 44, 44]),
+            (66, [104, 104, 104]),
+            (86, [112, 124, 186]),
+        ] {
+            for y in 0..20 {
+                for x in 0..200 {
+                    let shade =
+                        |c: [u8; 3], d: i16| c.map(|v| (i16::from(v) + d).clamp(0, 255) as u8);
+                    let [r, g, b] = if x == 0 || y == 0 || x == 199 || y == 19 {
+                        [0; 3]
+                    } else if x == 1 || y == 1 {
+                        shade(fill, 60)
+                    } else if x == 198 || y == 18 {
+                        shade(fill, -45)
+                    } else {
+                        fill
+                    };
+                    layers[0].put_pixel(x, top + y, Rgba([r, g, b, 255]));
+                }
+            }
+        }
+        let mut glyph_widths = [6; 256];
+        for &(c, rows) in FALLBACK_FONT {
+            let code = u32::from(c);
+            let mut right = 0;
             for (y, row) in rows.iter().enumerate() {
                 for x in 0..5 {
                     if row & (1 << (4 - x)) != 0 {
+                        right = right.max(x);
                         for dy in 0..2 {
                             for dx in 0..2 {
                                 layers[3].put_pixel(
@@ -145,7 +168,9 @@ impl Default for UiAssets {
                     }
                 }
             }
+            glyph_widths[usize::from(c)] = right as u8 + 2;
         }
+        glyph_widths[32] = 4;
         // Preview fallback; user-owned misc/shadow.png replaces this in game.
         for y in 0..256 {
             for x in 0..256 {
@@ -163,11 +188,110 @@ impl Default for UiAssets {
             layers,
             item_size: [256; 2],
             cloud_size: [256; 2],
-            glyph_widths: [6; 256],
+            glyph_widths,
             instrument_source: None,
         }
     }
 }
+
+/// The fallback font: 5 by 8 cells, one byte per row with the leftmost pixel in bit 4.
+/// Row 7 is for descenders. Narrow glyphs are left-aligned so their width follows their ink.
+const FALLBACK_FONT: &[(u8, [u8; 8])] = &[
+    (b'!', [16, 16, 16, 16, 16, 0, 16, 0]),
+    (b'"', [20, 20, 0, 0, 0, 0, 0, 0]),
+    (b'#', [10, 10, 31, 10, 31, 10, 10, 0]),
+    (b'$', [4, 15, 20, 14, 5, 30, 4, 0]),
+    (b'%', [25, 26, 2, 4, 8, 11, 19, 0]),
+    (b'&', [12, 18, 20, 8, 21, 18, 13, 0]),
+    (b'\'', [16, 16, 0, 0, 0, 0, 0, 0]),
+    (b'(', [4, 8, 16, 16, 16, 8, 4, 0]),
+    (b')', [16, 8, 4, 4, 4, 8, 16, 0]),
+    (b'*', [0, 10, 4, 31, 4, 10, 0, 0]),
+    (b'+', [0, 4, 4, 31, 4, 4, 0, 0]),
+    (b',', [0, 0, 0, 0, 0, 0, 16, 16]),
+    (b'-', [0, 0, 0, 31, 0, 0, 0, 0]),
+    (b'.', [0, 0, 0, 0, 0, 0, 16, 0]),
+    (b'/', [1, 1, 2, 4, 8, 16, 16, 0]),
+    (b'0', [14, 17, 19, 21, 25, 17, 14, 0]),
+    (b'1', [4, 12, 4, 4, 4, 4, 14, 0]),
+    (b'2', [14, 17, 1, 2, 4, 8, 31, 0]),
+    (b'3', [30, 1, 1, 14, 1, 1, 30, 0]),
+    (b'4', [2, 6, 10, 18, 31, 2, 2, 0]),
+    (b'5', [31, 16, 16, 30, 1, 1, 30, 0]),
+    (b'6', [14, 16, 16, 30, 17, 17, 14, 0]),
+    (b'7', [31, 1, 2, 4, 8, 8, 8, 0]),
+    (b'8', [14, 17, 17, 14, 17, 17, 14, 0]),
+    (b'9', [14, 17, 17, 15, 1, 1, 14, 0]),
+    (b':', [0, 0, 16, 0, 0, 0, 16, 0]),
+    (b';', [0, 0, 16, 0, 0, 0, 16, 16]),
+    (b'<', [2, 4, 8, 16, 8, 4, 2, 0]),
+    (b'=', [0, 0, 31, 0, 0, 31, 0, 0]),
+    (b'>', [16, 8, 4, 2, 4, 8, 16, 0]),
+    (b'?', [14, 17, 1, 2, 4, 0, 4, 0]),
+    (b'@', [14, 17, 23, 21, 23, 16, 15, 0]),
+    (b'A', [14, 17, 17, 31, 17, 17, 17, 0]),
+    (b'B', [30, 17, 17, 30, 17, 17, 30, 0]),
+    (b'C', [14, 17, 16, 16, 16, 17, 14, 0]),
+    (b'D', [30, 17, 17, 17, 17, 17, 30, 0]),
+    (b'E', [31, 16, 16, 30, 16, 16, 31, 0]),
+    (b'F', [31, 16, 16, 30, 16, 16, 16, 0]),
+    (b'G', [14, 17, 16, 23, 17, 17, 15, 0]),
+    (b'H', [17, 17, 17, 31, 17, 17, 17, 0]),
+    (b'I', [28, 8, 8, 8, 8, 8, 28, 0]),
+    (b'J', [1, 1, 1, 1, 17, 17, 14, 0]),
+    (b'K', [17, 18, 20, 24, 20, 18, 17, 0]),
+    (b'L', [16, 16, 16, 16, 16, 16, 31, 0]),
+    (b'M', [17, 27, 21, 21, 17, 17, 17, 0]),
+    (b'N', [17, 17, 25, 21, 19, 17, 17, 0]),
+    (b'O', [14, 17, 17, 17, 17, 17, 14, 0]),
+    (b'P', [30, 17, 17, 30, 16, 16, 16, 0]),
+    (b'Q', [14, 17, 17, 17, 21, 18, 13, 0]),
+    (b'R', [30, 17, 17, 30, 20, 18, 17, 0]),
+    (b'S', [15, 16, 16, 14, 1, 1, 30, 0]),
+    (b'T', [31, 4, 4, 4, 4, 4, 4, 0]),
+    (b'U', [17, 17, 17, 17, 17, 17, 14, 0]),
+    (b'V', [17, 17, 17, 17, 17, 10, 4, 0]),
+    (b'W', [17, 17, 17, 21, 21, 21, 10, 0]),
+    (b'X', [17, 17, 10, 4, 10, 17, 17, 0]),
+    (b'Y', [17, 17, 10, 4, 4, 4, 4, 0]),
+    (b'Z', [31, 1, 2, 4, 8, 16, 31, 0]),
+    (b'[', [24, 16, 16, 16, 16, 16, 24, 0]),
+    (b'\\', [16, 16, 8, 4, 2, 1, 1, 0]),
+    (b']', [24, 8, 8, 8, 8, 8, 24, 0]),
+    (b'^', [4, 10, 17, 0, 0, 0, 0, 0]),
+    (b'_', [0, 0, 0, 0, 0, 0, 0, 31]),
+    (b'`', [16, 8, 0, 0, 0, 0, 0, 0]),
+    (b'a', [0, 0, 14, 1, 15, 17, 15, 0]),
+    (b'b', [16, 16, 22, 25, 17, 17, 30, 0]),
+    (b'c', [0, 0, 14, 16, 16, 17, 14, 0]),
+    (b'd', [1, 1, 13, 19, 17, 17, 15, 0]),
+    (b'e', [0, 0, 14, 17, 31, 16, 14, 0]),
+    (b'f', [6, 8, 30, 8, 8, 8, 8, 0]),
+    (b'g', [0, 0, 15, 17, 17, 15, 1, 30]),
+    (b'h', [16, 16, 22, 25, 17, 17, 17, 0]),
+    (b'i', [16, 0, 16, 16, 16, 16, 16, 0]),
+    (b'j', [2, 0, 2, 2, 2, 2, 18, 12]),
+    (b'k', [16, 16, 18, 20, 24, 20, 18, 0]),
+    (b'l', [16, 16, 16, 16, 16, 16, 8, 0]),
+    (b'm', [0, 0, 26, 21, 21, 17, 17, 0]),
+    (b'n', [0, 0, 22, 25, 17, 17, 17, 0]),
+    (b'o', [0, 0, 14, 17, 17, 17, 14, 0]),
+    (b'p', [0, 0, 22, 25, 17, 30, 16, 16]),
+    (b'q', [0, 0, 13, 19, 17, 15, 1, 1]),
+    (b'r', [0, 0, 22, 25, 16, 16, 16, 0]),
+    (b's', [0, 0, 15, 16, 14, 1, 30, 0]),
+    (b't', [8, 8, 28, 8, 8, 8, 4, 0]),
+    (b'u', [0, 0, 17, 17, 17, 19, 13, 0]),
+    (b'v', [0, 0, 17, 17, 17, 10, 4, 0]),
+    (b'w', [0, 0, 17, 17, 21, 21, 10, 0]),
+    (b'x', [0, 0, 17, 10, 4, 10, 17, 0]),
+    (b'y', [0, 0, 17, 17, 17, 15, 1, 30]),
+    (b'z', [0, 0, 31, 2, 4, 8, 31, 0]),
+    (b'{', [6, 8, 8, 16, 8, 8, 6, 0]),
+    (b'|', [16, 16, 16, 16, 16, 16, 16, 0]),
+    (b'}', [24, 4, 4, 2, 4, 4, 24, 0]),
+    (b'~', [0, 0, 0, 13, 22, 0, 0, 0]),
+];
 
 impl UiAssets {
     fn normalize(&mut self) {
@@ -189,21 +313,57 @@ impl UiAssets {
             }
         }
     }
+    /// Widths for a texture pack's own font, after removing the left margin its cells share.
+    ///
+    /// FontRenderer measures only a glyph's right edge and draws it from the left of its cell,
+    /// so empty columns left of the ink become extra spacing. Vanilla's printable glyphs all
+    /// start in column 0; packs that pad their cells (Legacypack's are 5/48 of a cell in) would
+    /// otherwise get roughly twice Beta's one-pixel gap. Only the margin every printable glyph
+    /// has is removed, so offsets within the font (a glyph set further in, box drawing) stay.
+    ///
+    /// An advance is the whole pixels of ink plus one: a partial last pixel of an HD glyph
+    /// sits in the gap rather than widening it, which is how such packs are meant to look.
+    /// Padded fonts also get a narrower space (see the end).
     fn measure_pack_font(&mut self) {
-        let font = &self.layers[3];
+        const PRINTABLE: std::ops::Range<u32> = 33..127;
+        let font = &mut self.layers[3];
         let (cell_width, cell_height) = (font.width() / 16, font.height() / 16);
+        let origin = |code: u32| (code % 16 * cell_width, code / 16 * cell_height);
+        // Only texels the font shader keeps (unorm 26/255 and up) count as ink,
+        // so faint pack fringes neither widen nor offset glyphs.
+        let ink = |font: &RgbaImage, code: u32, x: u32| {
+            let (ox, oy) = origin(code);
+            (0..cell_height).any(|y| font.get_pixel(ox + x, oy + y)[3] >= 26)
+        };
+        let left_edge = |font: &RgbaImage, code| (0..cell_width).find(|&x| ink(font, code, x));
+        let margin = PRINTABLE
+            .filter_map(|code| left_edge(font, code))
+            .min()
+            .unwrap_or(0);
         for code in 0..256 {
-            // Only texels the font shader keeps (unorm 26/255 and up) count as ink,
-            // so faint pack fringes don't widen every glyph.
-            let right = (0..cell_width).rev().find(|&x| {
-                (0..cell_height).any(|y| {
-                    font.get_pixel(code % 16 * cell_width + x, code / 16 * cell_height + y)[3] >= 26
-                })
-            });
+            // Never past a glyph's own ink, for ones outside ASCII drawn further left.
+            let shift = left_edge(font, code).unwrap_or(0).min(margin);
+            if shift > 0 {
+                let (ox, oy) = origin(code);
+                for y in oy..oy + cell_height {
+                    for x in 0..cell_width {
+                        let moved = if x + shift < cell_width {
+                            *font.get_pixel(ox + x + shift, y)
+                        } else {
+                            Rgba([0; 4])
+                        };
+                        font.put_pixel(ox + x, y, moved);
+                    }
+                }
+            }
+            let right = (0..cell_width).rev().find(|&x| ink(font, code, x));
             self.glyph_widths[code as usize] =
-                right.map_or(1, |x| ((x + 1) * 8).div_ceil(cell_width) as u8 + 1);
+                right.map_or(1, |x| ((x + 1) * 8 / cell_width) as u8 + 1);
         }
-        self.glyph_widths[32] = 4;
+        // Fonts drawn into padded cells (half a pixel or more) are built for a 2-pixel space,
+        // which is how they are spaced in the clients they are made for; others keep Beta's 4.
+        let padded = margin * 16 >= cell_width;
+        self.glyph_widths[32] = if padded { 2 } else { 4 };
     }
 
     fn replace(&mut self, index: usize, pixels: RgbaImage) -> Result<()> {
@@ -439,7 +599,7 @@ impl Atlas {
     /// is embedded there, so the jar must hold terrain.png.
     #[cfg(target_arch = "wasm32")]
     pub fn from_jar(jar: Vec<u8>) -> Result<Self> {
-        let mut archive = zip::ZipArchive::new(Cursor::new(jar))
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(jar))
             .context("The chosen file is not a jar or ZIP")?;
         let mut atlas = Self::preview();
         let (terrain, _) = atlas.apply_images(|name| read_archive_image(&mut archive, name))?;
@@ -480,25 +640,40 @@ impl Atlas {
                 return Self::from_path(&path);
             }
         }
-        Self::embedded()
+        Ok(Self::base())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn from_path(path: &Path) -> Result<Self> {
-        Self::embedded()?.overlay(path, true)
+        Self::base().overlay(path, true)
     }
 
-    // Never part of the web build, which must not carry game textures.
+    /// The downloaded default pack, or the built-in fallbacks marked as missing textures.
     #[cfg(not(target_arch = "wasm32"))]
-    fn embedded() -> Result<Self> {
-        let mut archive = zip::ZipArchive::new(Cursor::new(
-            include_bytes!("../../../assets/textures.zip").as_slice(),
-        ))
-        .context("Invalid embedded texture archive")?;
+    fn base() -> Self {
+        Self::default_pack().unwrap_or_else(|error| {
+            eprintln!("Default textures unavailable: {error:#}");
+            let mut atlas = Self::preview();
+            atlas.source = "no textures (the default pack is missing)".into();
+            atlas.missing_textures = true;
+            atlas
+        })
+    }
+
+    // Never part of the web build, which reads the player's own jar.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn default_pack() -> Result<Self> {
+        ensure!(
+            default_textures::ready(),
+            "the default pack has not been downloaded"
+        );
+        let path = default_textures::zip_path();
+        let mut archive = zip::ZipArchive::new(File::open(&path)?)
+            .with_context(|| format!("Invalid archive: {}", path.display()))?;
         let mut atlas = Self::preview();
         let (terrain, _) = atlas.apply_images(|name| read_archive_image(&mut archive, name))?;
-        ensure!(terrain, "Embedded textures must include terrain.png");
-        atlas.source = "embedded Beta 1.7.3 textures".into();
+        ensure!(terrain, "The default textures must include terrain.png");
+        atlas.source = format!("default textures ({})", path.display());
         atlas.normalize_skins();
         atlas.ui.normalize();
         Ok(atlas)
@@ -517,11 +692,12 @@ impl Atlas {
             Err(_) => return Ok(self),
         };
         let mut pack_font = false;
-        self.apply_images(|name| {
+        let (terrain, _) = self.apply_images(|name| {
             let pixels = read_archive_image(&mut archive, name)?;
             pack_font |= name == "font/default.png" && pixels.is_some();
             Ok(pixels)
         })?;
+        self.missing_textures &= !terrain;
         if pack_font {
             self.ui.measure_pack_font();
         }
@@ -550,6 +726,7 @@ impl Atlas {
             let (terrain, images) = atlas.apply_images(|name| read_image(&source, name))?;
             if terrain {
                 atlas.source = source.display().to_string();
+                atlas.missing_textures = false;
             }
             found |= terrain;
             changed |= images;
@@ -672,6 +849,7 @@ impl Atlas {
         Self {
             pixels,
             animations: Vec::new(),
+            missing_textures: false,
             colors: crate::biome::ColorMaps::default(),
             source: "built-in preview colors".into(),
             skins: preview_skins(),
@@ -811,7 +989,13 @@ fn pack_text(bytes: &[u8]) -> String {
             }
         }
     }
-    String::from_utf8_lossy(bytes).into_owned()
+    // Elsewhere the default charset is UTF-8, but packs were written on Windows: a single
+    // 0xA7 byte is § in cp1252, and Java's lossy decoding would leave its code letter showing.
+    // Text that is not UTF-8 is read as Latin-1, which agrees with cp1252 on §.
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => bytes.iter().map(|&byte| char::from(byte)).collect(),
+    }
 }
 
 /// Metadata is cached by the same filename/length/modification-time identity as Beta.
@@ -846,6 +1030,17 @@ impl TexturePack {
         stamp: Option<(u64, std::time::SystemTime)>,
         fallback: &RgbaImage,
     ) -> Self {
+        let file = File::open(&path).ok();
+        Self::from_archive(path, stamp, fallback, file)
+    }
+    /// A pack named after `path` whose pack.txt and pack.png come from `archive`, which
+    /// need not be the file at `path` (bundled packs are read from memory).
+    fn from_archive(
+        path: PathBuf,
+        stamp: Option<(u64, std::time::SystemTime)>,
+        fallback: &RgbaImage,
+        archive: Option<impl Read + Seek>,
+    ) -> Self {
         let mut pack = Self {
             name: path
                 .file_name()
@@ -857,8 +1052,8 @@ impl TexturePack {
             thumbnail: fallback.clone(),
             stamp,
         };
-        if let Ok(file) = File::open(path)
-            && let Ok(mut archive) = zip::ZipArchive::new(file)
+        if let Some(reader) = archive
+            && let Ok(mut archive) = zip::ZipArchive::new(reader)
         {
             if let Ok(mut entry) = archive.by_name("pack.txt") {
                 let mut bytes = Vec::new();
@@ -894,6 +1089,15 @@ pub fn texture_pack_folder() -> PathBuf {
     crate::settings::root().join("texturepacks")
 }
 
+/// Whether a pack ZIP brings its own terrain atlas, so it can stand in for the default pack.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn pack_has_terrain(path: &Path) -> bool {
+    File::open(path)
+        .ok()
+        .and_then(|file| zip::ZipArchive::new(file).ok())
+        .is_some_and(|mut archive| archive.by_name("terrain.png").is_ok())
+}
+
 pub fn texture_packs(
     base: Option<&Path>,
     atlas: &Atlas,
@@ -912,7 +1116,11 @@ pub fn texture_packs(
             roots.push(dir.join("texturepacks"));
         }
     }
-    Ok(scan_texture_packs(roots, atlas, previous))
+    #[allow(unused_mut)]
+    let mut packs = scan_texture_packs(roots, atlas, previous);
+    #[cfg(not(target_arch = "wasm32"))]
+    bundled_packs::pin(&mut packs, atlas, previous);
+    Ok(packs)
 }
 
 fn scan_texture_packs(
@@ -937,7 +1145,12 @@ fn scan_texture_packs(
     }
     paths.sort();
     paths.dedup();
-    let mut packs = vec![TexturePack::default_pack(atlas)];
+    // Default is always first, unless it never arrived and only the fallbacks would show.
+    let mut packs = if atlas.missing_textures {
+        Vec::new()
+    } else {
+        vec![TexturePack::default_pack(atlas)]
+    };
     for path in paths {
         let stamp = fs::metadata(&path)
             .ok()

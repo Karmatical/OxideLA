@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the optimized client and runs Oxide's standard benchmark (docs/BENCHMARK.md).
+# Builds the optimized client and runs Oxide's standard benchmark (DocOps docs/BENCHMARK.md).
 # Each run writes one JSON record; exit code 2 from the client means the record is invalid.
 # Usage: scripts/run-benchmark.sh [--runs N] [--output-directory DIR]
 #        [--graphics-backend auto|vulkan|dx12|metal|opengl] [--assets PATH]

@@ -7,6 +7,17 @@ use std::{
 };
 use winit::keyboard::KeyCode;
 
+static OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Offline mode (`--offline`): nothing is downloaded, neither textures nor sounds.
+pub fn set_offline(offline: bool) {
+    OFFLINE.store(offline, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn offline() -> bool {
+    OFFLINE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn root() -> PathBuf {
     data_root(
         std::env::consts::OS,

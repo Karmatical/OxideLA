@@ -11,3 +11,6 @@ __pycache__/
 .claude/
 AGENTS.md
 CLAUDE.md
+# Downloaded on first launch into the data folder (assets/default_textures.rs).
+/assets/textures.zip
+/assets/textures.json

@@ -33,13 +33,15 @@ web-time = "1.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# SHA-256 of the downloaded default textures; already built for rustls.
+ring = "0.17"
 arboard = { version = "3.7.0", default-features = false }
 
 # Controllers (src/app/gamepad.rs).
 [target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]
 gilrs = "0.11.2"
 
-# The browser build (docs/WEB.md): WebGPU, the page's canvas, storage and WebSocket.
+# The browser build (DocOps docs/WEB.md): WebGPU, the page's canvas, storage and WebSocket.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "30.0.1", default-features = false, features = ["webgpu"] }
 cpal = { version = "0.16", features = ["wasm-bindgen"] }

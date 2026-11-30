@@ -52,6 +52,8 @@ pub enum Screen {
     Sleep,
     Sign,
     Error,
+    /// The default texture pack is missing and nothing replaced it: the game waits for a pack.
+    MissingTextures,
     /// LoadingScreenRenderer while singleplayer builds the terrain after a portal.
     Travelling,
     /// HowManyItems' GuiOptionsHMI, GuiControlsHMI and GuiTabOrder.
@@ -177,6 +179,10 @@ pub enum Action {
     TexturePacks,
     PackDone,
     OpenPackFolder,
+    /// The missing-textures screen: download the default pack again, then look for added packs.
+    RetryTextures,
+    /// The missing-textures screen: install the bundled Legacypack and continue with it.
+    UseLegacyPack,
     Singleplayer,
     ImportWorld,
     CreateWorld,
@@ -279,6 +285,8 @@ pub struct Gui {
     /// The world behind the pause menu is this client's own, not a server's.
     pub own_world: bool,
     pub settings_error: String,
+    /// Why the default textures are missing, for the missing-textures screen.
+    pub textures_problem: String,
     pub login_server: String,
     pub login_username: String,
     pub login_saved: bool,
@@ -446,6 +454,7 @@ impl Gui {
             map: crate::menus::Map::new([false; 16]),
             own_world: false,
             settings_error: String::new(),
+            textures_problem: String::new(),
             login_server: String::new(),
             login_username: String::new(),
             login_saved: false,
@@ -548,6 +557,46 @@ fn draw_button(
     );
 }
 
+/// A button taller than the 20-pixel sprite, with one colored line of label per `\n`. The
+/// sprite's top and bottom bevels keep their size; only its interior is stretched.
+fn draw_two_line_button(b: &mut Builder<'_>, button: &Button, mouse: [f32; 2]) {
+    let hover = button.enabled && inside(mouse, button.rect);
+    let [x, y, bw, bh] = button.rect;
+    let sy = if !button.enabled {
+        46.
+    } else if hover {
+        86.
+    } else {
+        66.
+    };
+    for (dy, dh, v, vh) in [
+        (0., 3., 0., 3.),
+        (3., bh - 6., 3., 14.),
+        (bh - 3., 3., 17., 3.),
+    ] {
+        b.sprite([x, y + dy, bw / 2., dh], [0., sy + v, bw / 2., vh], 4.);
+        b.sprite(
+            [x + bw / 2., y + dy, bw / 2., dh],
+            [200. - bw / 2., sy + v, bw / 2., vh],
+            4.,
+        );
+    }
+    // Gold and aqua, as formatting codes §6 and §b; yellow and white under the mouse.
+    let colors = if !button.enabled {
+        [[160. / 255.; 3]; 2]
+    } else if hover {
+        [[1., 1., 85. / 255.], [1.; 3]]
+    } else {
+        [[1., 170. / 255., 0.], [85. / 255., 1., 1.]]
+    };
+    let lines: Vec<_> = button.label.split('\n').collect();
+    let mut text_y = (y + (bh - lines.len() as f32 * 10. + 2.) / 2.).floor();
+    for (i, line) in lines.iter().enumerate() {
+        b.center(line, x + bw / 2., text_y, colors[i.min(1)]);
+        text_y += 10.;
+    }
+}
+
 fn chat_alpha(age: f32, open: bool) -> u8 {
     if open {
         255
@@ -559,20 +608,7 @@ fn chat_alpha(age: f32, open: bool) -> u8 {
 }
 fn menu_splash() -> String {
     #[cfg(not(target_arch = "wasm32"))]
-    let text = {
-        use std::io::Read;
-        let mut text = include_str!("../../../../assets/title-splashes.txt").to_owned();
-        if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(
-            include_bytes!("../../../../assets/textures.zip").as_slice(),
-        )) && let Ok(mut file) = archive.by_name("title/splashes.txt")
-        {
-            let mut bundled = String::new();
-            if file.read_to_string(&mut bundled).is_ok() {
-                text = bundled;
-            }
-        }
-        text
-    };
+    let text = include_str!("../../../../assets/title-splashes.txt").to_owned();
     // The web build embeds no game text; the splashes come from the player's jar.
     #[cfg(target_arch = "wasm32")]
     let text = crate::assets::jar_splashes();

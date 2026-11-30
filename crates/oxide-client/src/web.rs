@@ -1,4 +1,4 @@
-//! The browser build's entry (docs/WEB.md). The page asks the player for their own Beta 1.7.3
+//! The browser build's entry (DocOps docs/WEB.md). The page asks the player for their own Beta 1.7.3
 //! jar and a name, then calls `start`, which runs `main` with them in place of the command
 //! line. Nothing of the game is bundled with the page.
 
