@@ -24,7 +24,11 @@ Textures are embedded by default; `--preview-colors` selects development colors.
 A Beta game directory, JAR, ZIP, terrain.png, or enabled MultiMC instance may be selected.
 You can store the resource path in ignored `.local/assets-path.txt` or use
 `OXIDE_ASSETS`. Sounds use `--sounds /path/to/legacy/resources`; use `--mute` for
-no audio. Local game installations are read only. Windows stores client data in
+no audio. Without `--sounds`, a bundled `audio/resources` folder or a local game
+installation is used; if neither has sounds, the native client downloads them once
+from `http://resourceproxy.pymcl.net/MinecraftResources/` into `audio/resources`
+in its data folder and resumes an interrupted download on the next launch.
+Local game installations are read only. Windows stores client data in
 `%LOCALAPPDATA%\OxideClient`; texture replacement is documented in
 [embedded textures](../assets/README.md).
 

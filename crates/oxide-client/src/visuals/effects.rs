@@ -26,6 +26,8 @@ pub struct Effects {
     sound_random: crate::biome::JavaRandom,
     audio: Option<OutputStream>,
     roots: Vec<PathBuf>,
+    /// Signals each time a running sound download has more files ready.
+    download: Option<std::sync::mpsc::Receiver<()>>,
     sounds: BTreeMap<String, Vec<rodio::buffer::SamplesBuffer>>,
     sinks: Vec<ActiveSound>,
     sound_volume: f32,
@@ -35,9 +37,34 @@ pub struct Effects {
     record_sink: Option<(Sink, DVec3, crate::spatial_audio::Gains)>,
     next_music: web_time::Instant,
 }
+/// The download cache as the only root, and the download filling it if it is incomplete.
+#[cfg(not(target_arch = "wasm32"))]
+fn downloaded_roots() -> (Vec<PathBuf>, Option<std::sync::mpsc::Receiver<()>>) {
+    let cache = crate::sound_download::cache_root();
+    let download = crate::sound_download::start(cache.clone());
+    (vec![cache], download)
+}
+/// The browser build has no sound download.
+#[cfg(target_arch = "wasm32")]
+fn downloaded_roots() -> (Vec<PathBuf>, Option<std::sync::mpsc::Receiver<()>>) {
+    (Vec::new(), None)
+}
+fn find_music(roots: &[PathBuf]) -> Vec<PathBuf> {
+    roots
+        .iter()
+        .map(|root| crate::audio_assets::music(root))
+        .find(|music| !music.is_empty())
+        .unwrap_or_default()
+}
 impl Effects {
     pub fn new(root: Option<&Path>, installation: Option<&Path>, enabled: bool) -> Self {
         let roots = crate::audio_assets::discover(root, installation);
+        // With nothing installed locally, play from the download cache as it fills.
+        let (roots, download) = if enabled && root.is_none() && roots.is_empty() {
+            downloaded_roots()
+        } else {
+            (roots, None)
+        };
         if enabled {
             if roots.is_empty() {
                 eprintln!(
@@ -63,13 +90,7 @@ impl Effects {
         } else {
             None
         };
-        let mut music = Vec::new();
-        for root in &roots {
-            music = crate::audio_assets::music(root);
-            if !music.is_empty() {
-                break;
-            }
-        }
+        let music = find_music(&roots);
         let seed = web_time::SystemTime::now()
             .duration_since(web_time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -92,7 +113,31 @@ impl Effects {
             sound_random: crate::biome::JavaRandom::new(seed),
             audio,
             roots,
+            download,
             sounds: BTreeMap::new(),
+        }
+    }
+    /// Pick up files a running download has finished since the last frame.
+    fn poll_download(&mut self) {
+        let Some(download) = &self.download else {
+            return;
+        };
+        let mut arrived = false;
+        loop {
+            match download.try_recv() {
+                Ok(()) => arrived = true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    arrived = true;
+                    self.download = None;
+                    break;
+                }
+            }
+        }
+        if arrived {
+            // Sounds asked for too early were cached as missing; look again.
+            self.sounds.clear();
+            self.music = find_music(&self.roots);
         }
     }
     fn random(&mut self) -> f32 {
@@ -175,6 +220,7 @@ impl Effects {
         }
     }
     pub fn advance(&mut self, _dt: f32) {
+        self.poll_download();
         self.sinks.retain(|active| !active.sink.empty());
     }
     pub fn world(
@@ -347,7 +393,7 @@ impl Effects {
                     ))
                 })
                 .collect();
-            if clips.is_empty() {
+            if clips.is_empty() && self.download.is_none() {
                 eprintln!("Missing local sound: {name}");
             }
             self.sounds.insert(name.into(), clips);

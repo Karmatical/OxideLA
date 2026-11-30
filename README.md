@@ -55,7 +55,9 @@ This opens the main menu. Useful options:
 | `--mute` | Turns sound off |
 
 Textures are built in. Sounds and music are not included in the source tree;
-the client looks for them in your existing Minecraft installation.
+the client looks for them beside the executable and in your existing Minecraft
+installation. If it finds none, it downloads them once (about 26 MB) into its data
+folder, and they play as they arrive.
 
 ## Controls
 
