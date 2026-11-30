@@ -52,7 +52,7 @@ jobs:
       - name: Verify and collect all four complete audio packages
         run: python scripts/collect-release.py .local/downloads .local/release-attachments
       - name: Use user-approved release wording
-        run: cp docs/RELEASE_NOTES.md .local/release-attachments/RELEASE_NOTES.md
+        run: cp RELEASE_NOTES.md .local/release-attachments/RELEASE_NOTES.md
       - uses: actions/upload-artifact@v4
         with:
           name: oxide-release-attachments

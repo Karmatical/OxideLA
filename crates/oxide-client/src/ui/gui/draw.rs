@@ -168,6 +168,7 @@ impl Gui {
                 | Screen::DeleteServer
                 | Screen::Connecting
                 | Screen::Error
+                | Screen::MissingTextures
                 | Screen::Singleplayer
                 | Screen::CreateWorld
                 | Screen::RenameWorld
@@ -274,6 +275,7 @@ impl Gui {
             Screen::TexturePacks => self.draw_texture_packs(b, w, h),
             // GuiYesNo as GuiSelectWorld asks it.
             Screen::DeleteWorld => self.draw_delete_world(b, w),
+            Screen::MissingTextures => self.draw_missing_textures(b, w, h),
             // GuiStats.
             Screen::Statistics => {
                 self.stats.draw(b, w, h, mouse);
@@ -415,9 +417,10 @@ impl Gui {
         let x = w / 2.;
         b.center("Credits", x, 16., [1.; 3]);
         b.center("Oxide Client contributors", x, 33., [1., 0.85, 0.45]);
-        b.center("Rei's Minimap by ReiFNSK", x, 137., [1.; 3]);
-        b.center("Minecraft Beta 1.7.3 by Mojang", x, 159., [1.; 3]);
-        b.center("Music by C418", x, 172., [1.; 3]);
+        // The Legacypack credit link sits at 132..157.
+        b.center("Rei's Minimap by ReiFNSK", x, 163., [1.; 3]);
+        b.center("Minecraft Beta 1.7.3 by Mojang", x, 175., [1.; 3]);
+        b.center("Music by C418", x, 187., [1.; 3]);
     }
 
     fn draw_server_list(&self, b: &mut Builder<'_>, w: f32, h: f32) {
@@ -937,6 +940,38 @@ impl Gui {
         }
     }
 
+    fn draw_missing_textures(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        let middle = (w / 2.).floor();
+        let top = (h / 4.).floor();
+        b.center("Textures missing", middle, top - 30., [1., 1., 85. / 255.]);
+        let reason = if crate::settings::offline() {
+            "Offline mode is on, so the default textures were not downloaded."
+        } else {
+            "The default textures could not be downloaded. Check your internet connection."
+        };
+        let text = format!(
+            "{reason}\nThe game cannot continue until a texture pack is added.\n\
+             Put a Beta 1.7.3 texture pack (.zip) in the texture pack folder, then press Try again."
+        );
+        let mut y = top - 12.;
+        let width = (w - 20.).min(320.);
+        for line in wrap_words(&text, b, width).iter().take(6) {
+            b.center(line, middle, y, [1.; 3]);
+            y += 10.;
+        }
+        // Long paths break after a separator rather than inside a folder name.
+        let separator = std::path::MAIN_SEPARATOR.to_string();
+        let folder = crate::assets::texture_pack_folder()
+            .display()
+            .to_string()
+            .replace(&separator, &format!("{separator} "));
+        for line in wrap_words(&folder, b, width).iter().take(3) {
+            let line = line.replace(&format!("{separator} "), &separator);
+            b.center(&line, middle, y + 2., [160. / 255.; 3]);
+            y += 10.;
+        }
+    }
+
     fn draw_error_screen(&self, b: &mut Builder<'_>, w: f32, h: f32) {
         let title = if self.connect_failed {
             "Failed to connect to the server"
@@ -1014,6 +1049,8 @@ impl Gui {
                 b.center(&fit(url, b, width - 8.), center, y + 14., [0.78; 3]);
             } else if self.screen.minimap_settings().is_some() {
                 draw_minimap_button(b, &button, mouse);
+            } else if button.label.contains('\n') {
+                draw_two_line_button(b, &button, mouse);
             } else {
                 draw_button(b, &button, mouse, slider, self.server_expanded);
             }

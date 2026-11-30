@@ -1935,6 +1935,7 @@ dependencies = [
  "lewton",
  "objc2-game-controller",
  "pollster",
+ "ring",
  "rodio",
  "serde_json",
  "ureq",

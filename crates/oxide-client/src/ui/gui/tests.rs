@@ -107,6 +107,7 @@ fn oxide_credits_fit_title_menu() {
         (50., "https://github.com/LeowFlow"),
         (79., "https://github.com/moderatorman"),
         (108., "https://github.com/AlphaPlace-Official"),
+        (139., "https://modrinth.com/resourcepack/legacypack"),
     ] {
         assert_eq!(gui.click([160., y], size), Some(Action::OpenCredit(url)));
         assert_eq!(
@@ -1533,4 +1534,34 @@ fn hmi_screens_match_layout() {
     gui.items_parent = Screen::OxideSettings;
     gui.options_parent = Screen::Main;
     assert!(!gui.shows_world());
+}
+
+#[test]
+fn missing_textures_buttons_fit_and_offer_legacypack() {
+    use super::*;
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::MissingTextures;
+    // The smallest GUI-scaled window, as the title screen sees it.
+    let (w, h) = (320., 240.);
+    let bs = buttons(&gui, w, h);
+    assert_eq!(bs[0].action, Action::UseLegacyPack);
+    assert_eq!(bs[0].label, "Use Legacypack\nby nSpace");
+    assert_eq!(
+        gui.click([160., 165.], (320, 240)),
+        Some(Action::UseLegacyPack)
+    );
+    for (i, a) in bs.iter().enumerate() {
+        assert!(a.rect[1] + a.rect[3] <= h, "{:?} is off screen", a.action);
+        for b in bs.iter().skip(i + 1) {
+            assert!(
+                a.rect[0] + a.rect[2] <= b.rect[0]
+                    || b.rect[0] + b.rect[2] <= a.rect[0]
+                    || a.rect[1] + a.rect[3] <= b.rect[1]
+                    || b.rect[1] + b.rect[3] <= a.rect[1],
+                "{:?} overlaps {:?}",
+                a.action,
+                b.action
+            );
+        }
+    }
 }

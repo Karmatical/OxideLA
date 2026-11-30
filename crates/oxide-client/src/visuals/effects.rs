@@ -41,7 +41,11 @@ pub struct Effects {
 #[cfg(not(target_arch = "wasm32"))]
 fn downloaded_roots() -> (Vec<PathBuf>, Option<std::sync::mpsc::Receiver<()>>) {
     let cache = crate::sound_download::cache_root();
-    let download = crate::sound_download::start(cache.clone());
+    let download = if crate::settings::offline() {
+        None
+    } else {
+        crate::sound_download::start(cache.clone())
+    };
     (vec![cache], download)
 }
 /// The browser build has no sound download.

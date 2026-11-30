@@ -1,5 +1,5 @@
 //! The browser has no TCP, so the web build reaches a server through a WebSocket bridge
-//! (docs/WEB.md) that passes the bytes on unchanged. The bridge's address is the server's.
+//! (DocOps docs/WEB.md) that passes the bytes on unchanged. The bridge's address is the server's.
 //! The game thread pumps it each poll: what arrived is cut into packets, and what is queued
 //! is sent.
 
