@@ -124,6 +124,8 @@ pub struct Entity {
     mirrored: bool,
     /// How a dropped item is drawn among others of its kind (`Entities::group_items`).
     pub item_group: ItemGroup,
+    /// The emote a player is playing over its vanilla animation.
+    pub emote: Option<crate::emote::Playing>,
 }
 
 /// Oxide draws dropped items of one kind lying together as one stack, as later releases
@@ -980,6 +982,7 @@ impl Entities {
                         in_water: None,
                         mirrored: false,
                         item_group: ItemGroup::Alone,
+                        emote: None,
                     },
                 );
             }

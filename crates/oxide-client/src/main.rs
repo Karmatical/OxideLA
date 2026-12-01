@@ -504,6 +504,10 @@ fn main() -> Result<()> {
         appearances,
         local_entities: entities::Entities::default(),
         perspective: camera::Perspective::FirstPerson,
+        emotes: emote::Library::load(&settings::root().join("emotes")),
+        emote_wheel: Default::default(),
+        emote_view: None,
+        emote_anchor: glam::DVec3::ZERO,
         zoom_mouse: Default::default(),
         feedback: Vec::new(),
         cursor: [0.; 2],
@@ -639,6 +643,13 @@ struct App {
     appearances: player_appearance::Appearances,
     local_entities: entities::Entities,
     perspective: camera::Perspective,
+    /// The emotes the wheel offers.
+    emotes: emote::Library,
+    emote_wheel: emote_wheel::Wheel,
+    /// The view to return to when the emote that turned the camera ends.
+    emote_view: Option<camera::Perspective>,
+    /// Where the player stood when the emote began.
+    emote_anchor: glam::DVec3,
     zoom_mouse: camera::MouseSmoothing,
     feedback: Vec<(targeting::BlockHit, u8, Instant)>,
     cursor: [f32; 2],

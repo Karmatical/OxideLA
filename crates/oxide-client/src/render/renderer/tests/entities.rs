@@ -1783,3 +1783,92 @@ fn entity_lighting_captures() -> Result<()> {
     strip.save(dir.join("sheep-walking-frames.png"))?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires GPU; saves a sheet of each built-in emote's poses for review"]
+fn emote_review_sheets() -> Result<()> {
+    use crate::{
+        emote::{Library, Playing, TICKS_PER_SECOND},
+        entities::{Entities, Kind, Update},
+        inventory::ItemStack,
+    };
+    use glam::{DVec3, Vec3};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let atlas = vanilla_test_atlas().or_else(|_| Atlas::load(None, true))?;
+    let dir = root.join(".local/screenshots/emotes");
+    std::fs::create_dir_all(&dir)?;
+    let (width, height) = (320, 400);
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::default(),
+        &atlas,
+        (width, height),
+    ))?;
+    renderer.sky_color = [0.35, 0.45, 0.6, 1.];
+    renderer.fog_color = [0.35, 0.45, 0.6, 1.];
+    let mut camera = Camera::new(&crate::terrain::Terrain::empty());
+    let now = std::time::Instant::now();
+    for clip in Library::built_in().clips {
+        let mut entities = Entities::default();
+        entities.apply(
+            Update::Spawn {
+                id: 1,
+                kind: Kind::Player("Emoter".into()),
+                position: DVec3::ZERO,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )?;
+        // A sword shows whether the hand's item follows the forearm.
+        entities.apply(
+            Update::Equipment {
+                id: 1,
+                slot: 0,
+                stack: Some(ItemStack {
+                    id: 267,
+                    count: 1,
+                    damage: 0,
+                }),
+            },
+            now,
+        )?;
+        entities.tracked.get_mut(&1).unwrap().emote = Some(Playing::new(clip.clone(), now));
+        // Four moments of the clip: across one loop once it has faded in, or across a one-shot.
+        let (from, span) = if clip.looping {
+            (clip.length, clip.length - clip.loop_start)
+        } else {
+            (0., clip.length)
+        };
+        let mut sheet = image::RgbaImage::new(width * 4, height * 2);
+        for column in 0..4 {
+            let ticks = from + span * (column as f32 * 0.25 + if clip.looping { 0. } else { 0.2 });
+            let at = now + Duration::from_secs_f32(ticks / TICKS_PER_SECOND);
+            let mesh = crate::entity_mesh::build(&entities, at, 0.);
+            assert!(
+                mesh.vertices
+                    .iter()
+                    .all(|v| v.position.iter().all(|p| p.is_finite())),
+                "{} has a broken vertex at tick {ticks}",
+                clip.id
+            );
+            renderer.replace_entities(&mesh);
+            for (row, position) in [Vec3::new(0., 1.2, 3.), Vec3::new(2.6, 1.5, 1.5)]
+                .into_iter()
+                .enumerate()
+            {
+                camera.look_at(position, Vec3::new(0., 0.9, 0.));
+                renderer.update_camera(&camera);
+                image::imageops::overlay(
+                    &mut sheet,
+                    &renderer.capture_image()?,
+                    i64::from(column * width),
+                    row as i64 * i64::from(height),
+                );
+            }
+        }
+        sheet.save(dir.join(format!("{}.png", clip.id)))?;
+    }
+    Ok(())
+}

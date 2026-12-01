@@ -71,6 +71,7 @@ folder, and they play as they arrive.
 | E, Q | Inventory, drop item |
 | T, / | Chat, command |
 | Left Ctrl | Zoom |
+| B (hold) | Emote wheel: move the mouse to pick, let go to play |
 | M, X, C | Minimap settings, large map, add waypoint |
 | O, R, U | Item list, recipes, uses (in a container) |
 | F1, F2, F3, F5 | Hide HUD, screenshot, debug screen, camera view |

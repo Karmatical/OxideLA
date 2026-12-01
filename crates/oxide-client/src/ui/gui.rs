@@ -1060,7 +1060,7 @@ fn minimap_panel(
     ]
 }
 // GuiControls.initGui and GameSettings.keyBindings; custom keys follow vanilla.
-const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start] = [
+const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start + 1] = [
     0,
     2,
     1,
@@ -1074,6 +1074,7 @@ const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start] = [
     10,
     11,
     crate::settings::ZOOM_BINDING,
+    crate::settings::EMOTE_BINDING,
 ];
 fn control_rect(row: usize, w: f32, h: f32) -> [f32; 4] {
     [

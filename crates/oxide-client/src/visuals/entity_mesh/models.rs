@@ -19,7 +19,7 @@ pub(super) fn biped_pose(
             amount,
             now.saturating_duration_since(entity.created).as_secs_f32() * 20.,
         );
-        return pose;
+        return with_emote(pose, entity, now);
     }
     let twist = animation_sin(progress.sqrt() * std::f32::consts::PI * 2.) * 0.2;
     let mut pose = BipedPose {
@@ -41,6 +41,7 @@ pub(super) fn biped_pose(
         head_y: 0.,
         head: [angles.pitch, angles.head_turn],
         body_y: 0.,
+        emote: EmotePose::default(),
     };
     if entity.riding.is_some() {
         for arm in &mut pose.arms {
@@ -84,6 +85,14 @@ pub(super) fn biped_pose(
     }
     if classic {
         classic_idle(&mut pose, entity.limb_pose(now).1, age);
+    }
+    with_emote(pose, entity, now)
+}
+
+/// The pose with the entity's emote, if it plays one, blended over it.
+fn with_emote(mut pose: BipedPose, entity: &Entity, now: Instant) -> BipedPose {
+    if let Some(playing) = &entity.emote {
+        apply_emote(&mut pose, &playing.pose(now));
     }
     pose
 }
@@ -132,6 +141,7 @@ pub(super) fn classic_pose(
             ],
         ],
         leg_pivots: [[-2., 12. + bounce, 0.], [2., 12. + bounce, 0.]],
+        emote: EmotePose::default(),
     };
     let mut ease = 1. - progress;
     ease *= ease;
@@ -165,6 +175,7 @@ pub(super) fn biped(
     let modern = matches!(b.material, Material::Player { modern: true, .. });
     let slim = matches!(b.material, Material::Player { slim: true, .. });
     let pose = biped_pose(b.angles, entity, swing, zombie, now, b.classic);
+    b.root = pose.emote.root_matrix();
     b.add(
         Part::java([0., pose.head_y, 0.], [-4., -8., -4.], [8.; 3], [0, 0]).java_rotate(
             pose.head[0],
@@ -225,7 +236,8 @@ pub(super) fn biped(
             [width, 12., depth],
             if modern && i == 1 { [32, 48] } else { [40, 16] },
         )
-        .java_rotate(x, y, z);
+        .java_rotate(x, y, z)
+        .bend(pose.emote.arm_bends[i], -1.);
         if i == 1 && !modern {
             part = part.mirror();
         }
@@ -243,7 +255,8 @@ pub(super) fn biped(
             [width, 12., width],
             if modern && i == 1 { [16, 48] } else { [0, 16] },
         )
-        .java_rotate(x, y, z);
+        .java_rotate(x, y, z)
+        .bend(pose.emote.leg_bends[i], 1.);
         if i == 1 && !modern {
             part = part.mirror();
         }

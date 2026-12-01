@@ -763,6 +763,8 @@ fn controls_match_java_layout() {
         (10, "R"),
         (11, "TAB"),
         (12, "LCONTROL"),
+        // Oxide's emote wheel fills the last row beside zoom.
+        (crate::settings::EMOTE_BINDING, "B"),
     ];
     for (w, h) in [(320., 240.), (427., 267.), (640., 480.)] {
         let buttons = super::buttons(&gui, w, h);

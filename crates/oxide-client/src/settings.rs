@@ -457,7 +457,10 @@ pub const CHAT_BINDING: usize = 8;
 pub const ZOOM_BINDING: usize = 12;
 /// Oxide's minimap keys follow the Controls screen's; they have their own page.
 pub const MINIMAP_BINDINGS: std::ops::Range<usize> = 13..17;
-pub const CONTROLS: [(&str, KeyCode); 17] = [
+/// Held to open the emote wheel. It follows the minimap's keys, so files saved before it
+/// existed keep every key they had.
+pub const EMOTE_BINDING: usize = 17;
+pub const CONTROLS: [(&str, KeyCode); 18] = [
     ("Forward", KeyCode::KeyW),
     ("Back", KeyCode::KeyS),
     ("Left", KeyCode::KeyA),
@@ -475,6 +478,7 @@ pub const CONTROLS: [(&str, KeyCode); 17] = [
     ("Minimap zoom", KeyCode::KeyZ),
     ("Large map", KeyCode::KeyX),
     ("Add waypoint", KeyCode::KeyC),
+    ("Emote wheel", KeyCode::KeyB),
 ];
 impl Default for Settings {
     fn default() -> Self {
@@ -1278,6 +1282,19 @@ impl Settings {
             });
             s.bindings[i] = key;
         }
+        // The emote wheel's key is newer than any of those: where an older file already uses
+        // it, that action keeps it and the wheel takes a free key.
+        let earlier = &s.bindings[..EMOTE_BINDING];
+        let emote = values
+            .get(&format!("key_{EMOTE_BINDING}"))
+            .and_then(|v| parse_key(v))
+            .unwrap_or_else(|| {
+                std::iter::once(CONTROLS[EMOTE_BINDING].1)
+                    .chain(bindable_keys())
+                    .find(|key| !earlier.contains(key))
+                    .expect("more bindable keys than actions")
+            });
+        s.bindings[EMOTE_BINDING] = emote;
         s
     }
     pub fn save(&self, path: &Path) -> Result<()> {

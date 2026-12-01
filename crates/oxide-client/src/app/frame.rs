@@ -21,6 +21,7 @@ impl App {
         }
         self.advance_entities(now);
         self.update_local_player(now, dt);
+        self.update_emote(now);
         let view = self.frame_view(now);
         self.update_surroundings(&view);
         self.build_entities(&view, now);
@@ -551,6 +552,10 @@ impl App {
             let size = window.inner_size();
             self.touch_mesh((size.width, size.height))
         });
+        let wheel_ui = self.window.as_ref().and_then(|window| {
+            let size = window.inner_size();
+            self.emote_wheel_mesh((size.width, size.height))
+        });
         let inventory = self
             .remote
             .as_ref()
@@ -699,10 +704,14 @@ impl App {
                 item_browser::draw_tooltip(&mut b, &text, at);
                 ui.append(b.mesh);
             }
+            if let Some(wheel) = wheel_ui {
+                ui.append(wheel);
+            }
             let show_crosshair = self.hud_visible
                 && self.gui.screen == gui::Screen::Game
                 && inventory.window.is_none()
-                && self.items.viewer.is_none();
+                && self.items.viewer.is_none()
+                && !self.emote_wheel.open;
             #[cfg(target_arch = "wasm32")]
             ui.append(touch_ui.unwrap_or_default());
             renderer.replace_ui(&ui, !show_crosshair);

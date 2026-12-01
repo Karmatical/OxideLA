@@ -27,6 +27,9 @@ impl App {
         }
         if self.item_browser_active() {
             self.item_press(0);
+        } else if self.emote_wheel.open {
+            // A click picks from the wheel as letting go of its key does.
+            self.release_emote_wheel();
         } else if self.captured {
             self.attacking = true;
             if self.hand.left_click(self.target.is_none()) {
@@ -116,6 +119,15 @@ impl App {
 
     /// Turns the view by the mouse's pixels, or by a controller's stick counted in them.
     pub(super) fn turn_view(&mut self, dx: f64, dy: f64) {
+        // The open emote wheel takes the mouse: it steers the pointer, not the view.
+        if self.emote_wheel.open {
+            if let Some(window) = &self.window {
+                let size = window.inner_size();
+                let scale = hud::gui_size((size.width, size.height)).0;
+                self.emote_wheel.moved(dx, dy, scale);
+            }
+            return;
+        }
         let zoom = self.zoom_held();
         // EntityRenderer.updateCameraAndRender: zoom uses a quarter of the usual sensitivity.
         let factor = self.gui.options.mouse_factor() * if zoom { 0.25 } else { 1. };
@@ -193,6 +205,12 @@ impl App {
         };
         let steps = self.wheel.trunc() as i32;
         self.wheel -= f64::from(steps);
+        if self.emote_wheel.open {
+            if steps != 0 {
+                self.emote_wheel.scroll(steps, self.emotes.clips.len());
+            }
+            return;
+        }
         if self.zoom_held() {
             if steps != 0 {
                 self.camera.scroll_zoom(steps);
@@ -229,6 +247,11 @@ impl App {
             if event.state == ElementState::Released {
                 self.reset_zoom();
             }
+        }
+        if key == self.gui.options.bindings[settings::EMOTE_BINDING]
+            && event.state == ElementState::Released
+        {
+            self.release_emote_wheel();
         }
         if matches!(
             key,

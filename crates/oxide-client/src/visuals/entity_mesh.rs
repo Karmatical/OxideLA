@@ -34,6 +34,9 @@ struct Part {
     rotation: Quat,
     inflation: f32,
     mirror: bool,
+    /// An elbow or knee halfway down the box: the angle its lower half turns by, about this
+    /// axis through the box's middle (Java box coordinates).
+    bend: Option<(f32, Vec3)>,
 }
 impl Part {
     fn new(pivot: [f32; 3], min: [f32; 3], size: [f32; 3], uv: [u8; 2]) -> Self {
@@ -45,6 +48,7 @@ impl Part {
             rotation: Quat::IDENTITY,
             inflation: 0.,
             mirror: false,
+            bend: None,
         }
     }
     fn rotate(mut self, x: f32, y: f32, z: f32) -> Self {
@@ -70,6 +74,33 @@ impl Part {
         self.inflation = value;
         self
     }
+    /// Folds the lower half by an emote's `[angle, hinge turn]`. `forward` is -1 for an arm,
+    /// whose forearm folds toward the front, and 1 for a leg, whose shin folds back.
+    fn bend(mut self, [angle, turn]: [f32; 2], forward: f32) -> Self {
+        self.bend = (angle != 0.).then(|| (angle * forward, hinge(turn)));
+        self
+    }
+}
+
+/// A limb's hinge: the X axis, turned about the limb's length.
+fn hinge(turn: f32) -> Vec3 {
+    Vec3::new(turn.cos(), 0., -turn.sin())
+}
+
+/// Where a bent box's corner goes. The upper half stays, the lower half turns about the joint,
+/// and the ring between them lies on the plane halfway, widened so both halves keep their
+/// section (a mitre, held to 1.6 so a tight fold does not grow a spike).
+fn bend_point(p: Vec3, joint: Vec3, axis: Vec3, angle: f32) -> Vec3 {
+    let d = p - joint;
+    if d.y < -1e-3 {
+        return p;
+    }
+    if d.y > 1e-3 {
+        return joint + Quat::from_axis_angle(axis, angle) * d;
+    }
+    let along = axis * d.dot(axis);
+    let mitre = (1. / (angle * 0.5).cos().abs().max(1e-3)).min(1.6);
+    joint + along + Quat::from_axis_angle(axis, angle * 0.5) * (d - along) * mitre
 }
 
 #[derive(Clone, Copy)]
@@ -97,67 +128,129 @@ struct Builder<'a> {
     material: Material,
     tint: [f32; 3],
     angles: ModelAngles,
+    /// An emote's move of the whole model, in model pixels with Y up from the feet.
+    root: Option<Mat4>,
 }
 impl Builder<'_> {
     fn add(&mut self, part: Part) {
         let java_min = Vec3::new(part.min.x, -part.min.y - part.size.y, part.min.z);
-        // Transform the eight shared corners before duplicating them for face UVs and lighting.
-        let faces = crate::model_box::cuboid_transformed(
-            java_min,
-            part.size,
-            part.uv,
-            part.inflation,
-            part.mirror,
-            |p| {
-                let local = part.pivot + part.rotation * Vec3::new(p.x, -p.y, p.z);
-                let local = crate::model_box::living_basis(Vec3::new(local.x, -local.y, local.z));
-                self.rotation * (local * self.stretch) * self.scale
-            },
-        );
-        for face in faces {
-            let (tile, mode) = match self.material {
-                Material::Skin(skin) => (skin_rectangle(skin, face.rect), 3.),
-                Material::Glow(skin) => (skin_rectangle(skin, face.rect), 48.),
-                Material::Power(_) => (Skin::Power as u32, 45.),
-                Material::SlimeShell => (skin_rectangle(Skin::Slime, face.rect), 35.),
-                Material::Color => (0, 2.),
-                Material::Player { layer, .. } => (layer, 15.),
-            };
-            let local_positions = face.corners;
-            let normal = (local_positions[1] - local_positions[0])
-                .cross(local_positions[2] - local_positions[0])
-                .normalize();
-            let shade = crate::lighting::model_light(normal);
-            let base = self.mesh.vertices.len() as u32;
-            for (local_position, mut uv) in local_positions.into_iter().zip(face.uv) {
-                if matches!(self.material, Material::Player { .. }) {
-                    let [u, v, w, h] = face.rect.map(f32::from);
-                    uv = [(u + uv[0] * w) / 64., (v + uv[1] * h) / 64.];
-                }
-                if let Material::Power(scroll) = self.material {
-                    let [u, v, w, h] = face.rect.map(f32::from);
-                    uv = [
-                        (u + uv[0] * w) / 64. + scroll,
-                        (v + uv[1] * h) / 32. + scroll,
-                    ];
-                }
-                let position = self.base + local_position;
-                self.mesh.vertices.push(Vertex {
-                    #[cfg(debug_assertions)]
-                    prism: Default::default(),
-                    position_low: [0.; 3],
-                    position: position.to_array(),
-                    uv,
-                    tint: self.tint,
-                    shade,
-                    mode,
-                    tile,
-                });
+        let (rotation, stretch, scale, root) = (self.rotation, self.stretch, self.scale, self.root);
+        let place = |p: Vec3| {
+            let local = part.pivot + part.rotation * Vec3::new(p.x, -p.y, p.z);
+            let local = root.map_or(local, |root| root.transform_point3(local));
+            let local = crate::model_box::living_basis(Vec3::new(local.x, -local.y, local.z));
+            rotation * (local * stretch) * scale
+        };
+        let Some((angle, axis)) = part.bend else {
+            // Transform the eight shared corners before duplicating them for face UVs and
+            // lighting.
+            for face in crate::model_box::cuboid_transformed(
+                java_min,
+                part.size,
+                part.uv,
+                part.inflation,
+                part.mirror,
+                place,
+            ) {
+                self.face(face);
             }
-            self.mesh
-                .indices
-                .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            return;
+        };
+        // A bent box: its four sides are cut at the joint, so each half keeps flat faces.
+        let joint = java_min + part.size / 2.;
+        let place = |p: Vec3| place(bend_point(p, joint, axis, angle));
+        let faces =
+            crate::model_box::cuboid(java_min, part.size, part.uv, part.inflation, part.mirror);
+        for (index, face) in faces.into_iter().enumerate() {
+            // Face order is +X, -X, -Y, +Y, -Z, +Z: the two ends stay whole.
+            if matches!(index, 2 | 3) {
+                self.face(crate::model_box::Face {
+                    corners: face.corners.map(place),
+                    ..face
+                });
+                continue;
+            }
+            // Corners 0 and 3, and 1 and 2, are above one another.
+            let (c, uv) = (face.corners, face.uv);
+            let middle = [(c[0] + c[3]) / 2., (c[1] + c[2]) / 2.];
+            let middle_uv = [0, 1].map(|i: usize| {
+                let other = uv[3 - i];
+                [(uv[i][0] + other[0]) / 2., (uv[i][1] + other[1]) / 2.]
+            });
+            self.face(crate::model_box::Face {
+                corners: [c[0], c[1], middle[1], middle[0]].map(place),
+                uv: [uv[0], uv[1], middle_uv[1], middle_uv[0]],
+                rect: face.rect,
+            });
+            self.face(crate::model_box::Face {
+                corners: [middle[0], middle[1], c[2], c[3]].map(place),
+                uv: [middle_uv[0], middle_uv[1], uv[2], uv[3]],
+                rect: face.rect,
+            });
         }
+    }
+
+    /// The frame equipment hangs in: Java model coordinates (Y down, 24 at the feet) to the
+    /// world, as RenderLiving's basis and ModelRenderer.postRender have it.
+    fn java_frame(&self) -> Mat4 {
+        let frame = Mat4::from_translation(self.base)
+            * Mat4::from_quat(self.rotation)
+            * Mat4::from_scale(Vec3::new(-self.scale, -self.scale, self.scale))
+            * Mat4::from_translation(Vec3::new(0., -24., 0.));
+        match self.root {
+            Some(root) => {
+                // Java coordinates and the root's mirror each other about Y = 12.
+                let flip = Mat4::from_translation(Vec3::new(0., 24., 0.))
+                    * Mat4::from_scale(Vec3::new(1., -1., 1.));
+                frame * flip * root * flip
+            }
+            None => frame,
+        }
+    }
+
+    fn face(&mut self, face: crate::model_box::Face) {
+        let (tile, mode) = match self.material {
+            Material::Skin(skin) => (skin_rectangle(skin, face.rect), 3.),
+            Material::Glow(skin) => (skin_rectangle(skin, face.rect), 48.),
+            Material::Power(_) => (Skin::Power as u32, 45.),
+            Material::SlimeShell => (skin_rectangle(Skin::Slime, face.rect), 35.),
+            Material::Color => (0, 2.),
+            Material::Player { layer, .. } => (layer, 15.),
+        };
+        let local_positions = face.corners;
+        let normal = (local_positions[1] - local_positions[0])
+            .cross(local_positions[2] - local_positions[0])
+            .normalize();
+        let shade = crate::lighting::model_light(normal);
+        let base = self.mesh.vertices.len() as u32;
+        for (local_position, mut uv) in local_positions.into_iter().zip(face.uv) {
+            if matches!(self.material, Material::Player { .. }) {
+                let [u, v, w, h] = face.rect.map(f32::from);
+                uv = [(u + uv[0] * w) / 64., (v + uv[1] * h) / 64.];
+            }
+            if let Material::Power(scroll) = self.material {
+                let [u, v, w, h] = face.rect.map(f32::from);
+                uv = [
+                    (u + uv[0] * w) / 64. + scroll,
+                    (v + uv[1] * h) / 32. + scroll,
+                ];
+            }
+            let position = self.base + local_position;
+            self.mesh.vertices.push(Vertex {
+                #[cfg(debug_assertions)]
+                prism: Default::default(),
+                position_low: [0.; 3],
+                position: position.to_array(),
+                uv,
+                tint: self.tint,
+                shade,
+                mode,
+                tile,
+            });
+        }
+        self.mesh
+            .indices
+            .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 }
 
@@ -170,6 +263,91 @@ struct BipedPose {
     head_y: f32,
     head: [f32; 2],
     body_y: f32,
+    /// What an emote adds to the vanilla pose; all zero without one.
+    emote: EmotePose,
+}
+
+/// The parts of a pose only an emote sets: elbow and knee bends (`[angle, hinge turn]`, right
+/// then left) and the whole model's offset and turn about the hips, in Java's axes.
+#[derive(Clone, Copy, Default)]
+struct EmotePose {
+    arm_bends: [[f32; 2]; 2],
+    leg_bends: [[f32; 2]; 2],
+    root: Option<([f32; 3], [f32; 3])>,
+}
+impl EmotePose {
+    /// The root's move in model pixels with Y up from the feet, as `Builder::root` takes it.
+    fn root_matrix(&self) -> Option<Mat4> {
+        let ([x, y, z], [pitch, yaw, roll]) = self.root?;
+        let hips = Vec3::new(0., 12., 0.);
+        Some(
+            Mat4::from_translation(Vec3::new(x, -y, z) + hips)
+                * Mat4::from_quat(Quat::from_euler(glam::EulerRot::ZYX, -roll, yaw, -pitch))
+                * Mat4::from_translation(-hips),
+        )
+    }
+}
+
+/// The right arm's elbow in Java box coordinates, where a held item turns with the forearm.
+const ARM_JOINT: Vec3 = Vec3::new(-1., 4., 0.);
+
+/// Blends a playing emote over the vanilla pose by its weight. Limbs and the body turn to the
+/// clip's angles; the head's are added to where the player looks; offsets and bends are added.
+fn apply_emote(pose: &mut BipedPose, emote: &crate::emote::Pose) {
+    use crate::emote::Bone;
+    let w = emote.weight;
+    if w <= 0. {
+        return;
+    }
+    let turn = |angles: &mut [f32; 3], bone: Bone| {
+        if let Some(target) = emote.bone(bone).rot {
+            for (angle, target) in angles.iter_mut().zip(target) {
+                *angle += (target - *angle) * w;
+            }
+        }
+    };
+    let shift = |pivot: &mut [f32; 3], bone: Bone| {
+        if let Some(offset) = emote.bone(bone).pos {
+            for (value, offset) in pivot.iter_mut().zip(offset) {
+                *value += offset * w;
+            }
+        }
+    };
+    let bend = |bone: Bone| {
+        emote
+            .bone(bone)
+            .bend
+            .map_or([0.; 2], |[angle, turn]| [angle * w, turn])
+    };
+    for (i, bone) in [Bone::RightArm, Bone::LeftArm].into_iter().enumerate() {
+        turn(&mut pose.arms[i], bone);
+        shift(&mut pose.arm_pivots[i], bone);
+        pose.emote.arm_bends[i] = bend(bone);
+    }
+    for (i, bone) in [Bone::RightLeg, Bone::LeftLeg].into_iter().enumerate() {
+        turn(&mut pose.legs[i], bone);
+        shift(&mut pose.leg_pivots[i], bone);
+        pose.emote.leg_bends[i] = bend(bone);
+    }
+    turn(&mut pose.body, Bone::Body);
+    if let Some([_, y, _]) = emote.bone(Bone::Body).pos {
+        pose.body_y += y * w;
+    }
+    let head = emote.bone(Bone::Head);
+    if let Some([pitch, yaw, _]) = head.rot {
+        pose.head[0] += pitch * w;
+        pose.head[1] += yaw * w;
+    }
+    if let Some([_, y, _]) = head.pos {
+        pose.head_y += y * w;
+    }
+    let root = emote.bone(Bone::Root);
+    if root.rot.is_some() || root.pos.is_some() {
+        pose.emote.root = Some((
+            root.pos.unwrap_or_default().map(|v| v * w),
+            root.rot.unwrap_or_default().map(|v| v * w),
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -402,6 +580,7 @@ fn build_filtered<'a>(
             },
             tint,
             angles,
+            root: None,
         };
         let swing = entity.swing_pair(now);
         match &entity.kind {
@@ -667,16 +846,23 @@ fn held_equipment(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
         now,
         b.classic,
     );
-    // Match RenderLiving's basis and ModelRenderer.postRender in Java coordinates.
-    let root = Mat4::from_translation(b.base)
-        * Mat4::from_quat(b.rotation)
-        * Mat4::from_scale(Vec3::new(-b.scale, -b.scale, b.scale))
-        * Mat4::from_translation(Vec3::new(0., -24., 0.));
+    b.root = pose.emote.root_matrix();
+    let root = b.java_frame();
     if let Some(stack) = entity.equipment[0] {
         let [x, y, z] = pose.arms[0];
+        // An emote's elbow carries the hand, and what it holds, with the forearm.
+        let [bend, turn] = pose.emote.arm_bends[0];
+        let elbow = if bend == 0. {
+            Mat4::IDENTITY
+        } else {
+            Mat4::from_translation(ARM_JOINT)
+                * Mat4::from_axis_angle(hinge(turn), -bend)
+                * Mat4::from_translation(-ARM_JOINT)
+        };
         let arm = root
             * Mat4::from_translation(pose.arm_pivots[0].into())
             * Mat4::from_quat(Quat::from_euler(glam::EulerRot::ZYX, z, y, x))
+            * elbow
             * Mat4::from_scale(Vec3::splat(16.));
         crate::equipment::append(
             b.mesh,
@@ -704,10 +890,8 @@ fn head_equipment(
             now,
             b.classic,
         );
-        let root = Mat4::from_translation(b.base)
-            * Mat4::from_quat(b.rotation)
-            * Mat4::from_scale(Vec3::new(-b.scale, -b.scale, b.scale))
-            * Mat4::from_translation(Vec3::new(0., -24., 0.));
+        b.root = pose.emote.root_matrix();
+        let root = b.java_frame();
         let head = root
             * Mat4::from_translation(Vec3::new(0., pose.head_y, 0.))
             * Mat4::from_quat(Quat::from_euler(
@@ -769,6 +953,7 @@ fn armor(
         now,
         b.classic,
     );
+    b.root = pose.emote.root_matrix();
     for (slot, stack) in stacks.iter().enumerate() {
         let Some(stack) = stack else {
             continue;
@@ -808,6 +993,7 @@ fn armor(
                     [40, 16],
                 )
                 .java_rotate(x, y, z)
+                .bend(pose.emote.arm_bends[i], -1.)
                 .inflate(inflation);
                 if i == 1 {
                     part = part.mirror();
@@ -821,6 +1007,7 @@ fn armor(
                 let mut part =
                     Part::java(pose.leg_pivots[i], [-2., 0., -2.], [4., 12., 4.], [0, 16])
                         .java_rotate(x, y, z)
+                        .bend(pose.emote.leg_bends[i], 1.)
                         .inflate(inflation);
                 if i == 1 {
                     part = part.mirror();
@@ -879,6 +1066,7 @@ pub fn portrait_with_fire(
             head_turn: pose.head_turn,
             pitch: pose.pitch,
         },
+        root: None,
     };
     biped(&mut b, entity, entity.swing_pair(now), false, false, now);
     held_equipment(&mut b, entity, now);
@@ -953,6 +1141,7 @@ pub fn local_armor(
             material: Material::Skin(Skin::Player),
             tint: [brightness; 3],
             angles,
+            root: None,
         };
         armor(&mut b, &inventory.slots[5..9], entity, now);
     }
@@ -986,6 +1175,7 @@ pub(crate) fn cuboid_reference_mesh(case: &serde_json::Value) -> Mesh {
         material: Material::Skin(Skin::Player),
         tint: [1.; 3],
         angles: ModelAngles::default(),
+        root: None,
     }
     .add(part);
     mesh

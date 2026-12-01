@@ -779,3 +779,93 @@ fn mob_models_are_finite() {
         }
     }
 }
+
+#[test]
+fn bent_limb_folds_at_its_middle_and_stays_joined() {
+    use glam::Vec3;
+    let joint = Vec3::new(0., 6., 0.);
+    let axis = super::hinge(0.);
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let near = |a: Vec3, b: Vec3| (a - b).length() < 1e-4;
+    // Above the knee nothing moves; the foot swings back (+Z) to the knee's height.
+    assert_eq!(
+        super::bend_point(Vec3::new(2., 0., -2.), joint, axis, quarter),
+        Vec3::new(2., 0., -2.)
+    );
+    assert!(near(
+        super::bend_point(Vec3::new(0., 12., 0.), joint, axis, quarter),
+        Vec3::new(0., 6., 6.)
+    ));
+    // The ring between the halves lies on both halves' walls: the thigh's back (z = 2) and,
+    // a quarter turn on, the shin's (y = 4).
+    assert!(near(
+        super::bend_point(Vec3::new(2., 6., 2.), joint, axis, quarter),
+        Vec3::new(2., 4., 2.)
+    ));
+    // The hinge turned a quarter about the limb folds it sideways instead.
+    assert!(near(
+        super::bend_point(
+            Vec3::new(0., 12., 0.),
+            joint,
+            super::hinge(quarter),
+            quarter
+        ),
+        Vec3::new(6., 6., 0.)
+    ));
+}
+
+#[test]
+fn emote_poses_the_player_and_leaves_it_alone_before_it_fades_in() {
+    use crate::{
+        emote::{Clip, Playing},
+        entities::{Entities, Kind, Update},
+    };
+    use std::sync::Arc;
+    let now = std::time::Instant::now();
+    let mut entities = Entities::default();
+    entities
+        .apply(
+            Update::Spawn {
+                id: 1,
+                kind: Kind::Player("Emoter".into()),
+                position: glam::DVec3::ZERO,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )
+        .unwrap();
+    let plain = super::build(&entities, now, 0.);
+    let clip = Clip::parse(
+        "kneel",
+        r#"{"format": 1, "length": 40, "fade_in": 4, "bones": {
+            "root": {"pos": [{"t": 0, "v": [0, 6, 0]}]},
+            "right_leg": {"bend": [{"t": 0, "v": 90}]},
+            "left_arm": {"rot": [{"t": 0, "v": [-90, 0, 0]}]}
+        }}"#,
+    )
+    .unwrap();
+    entities.tracked.get_mut(&1).unwrap().emote = Some(Playing::new(Arc::new(clip), now));
+    // At its first instant the clip has no weight: the mesh is the vanilla one, to the bit.
+    let start = super::build(&entities, now, 0.);
+    assert_eq!(start.vertices.len(), plain.vertices.len());
+    assert!(
+        start
+            .vertices
+            .iter()
+            .zip(&plain.vertices)
+            .all(|(a, b)| a.position == b.position && a.uv == b.uv)
+    );
+    // Faded in, the bent leg's four sides are each cut in two, and the model sits lower.
+    let posed = super::build(&entities, now + std::time::Duration::from_secs(1), 0.);
+    assert_eq!(posed.vertices.len(), plain.vertices.len() + 4 * 4);
+    let top = |mesh: &crate::mesh::Mesh| {
+        mesh.vertices
+            .iter()
+            .map(|v| v.position[1])
+            .fold(f32::MIN, f32::max)
+    };
+    let dropped = top(&plain) - top(&posed);
+    assert!((dropped - 6. * 0.9375 / 16.).abs() < 1e-4, "{dropped}");
+}
