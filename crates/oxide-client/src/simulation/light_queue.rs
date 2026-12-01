@@ -362,25 +362,43 @@ pub fn block_changed(level: &mut impl Level, p: IVec3, id: u8, old: i32) {
     occlusion(level, p.x, p.z, own);
 }
 
-/// Chunk.generateSkylightMap's neighbour check for a chunk that is generated before it is
-/// registered: only sides in other loaded chunks are queued, since Java reads this chunk's own
-/// heights as 0 and drops boxes centred in it.
-pub fn generated(level: &mut impl Level, (cx, cz): ChunkKey, chunk: &Chunk) {
+/// Chunk.generateSkylightMap's neighbour check, run once the chunk is in the world.
+///
+/// Generation only lights each column from straight above, so anything lit from the side (a cave
+/// mouth in a cliff, the space under an overhang) needs the queue. Beta runs this check before the
+/// chunk is registered, so it reads the chunk's own heights as 0 and drops every box centred in
+/// it, and such caves stay black until a block next to them changes. Here every column queues its
+/// side columns where the heights differ, as Beta meant to.
+///
+/// Columns on a chunk's edge can only be relit once the chunks around them are loaded
+/// (`recompute` skips them until then), so the strips along each loaded neighbour, on both sides
+/// of the border, are queued again now. Otherwise light stops at the edge of whichever chunk
+/// loaded first.
+pub fn added(level: &mut impl Level, (cx, cz): ChunkKey) {
     // ChunkProviderHell never generates a sky light map.
-    if level.hell() {
+    if level.hell() || !level.loaded((cx, cz)) {
         return;
+    }
+    let origin = IVec3::new(cx * 16, 0, cz * 16);
+    let mut heights = [[0; 16]; 16];
+    {
+        let chunk = level.chunk((cx, cz));
+        for (x, row) in heights.iter_mut().enumerate() {
+            for (z, h) in row.iter_mut().enumerate() {
+                *h = column_height(chunk, IVec3::new(x as i32, 0, z as i32));
+            }
+        }
     }
     for x in 0..16 {
         for z in 0..16 {
-            let (wx, wz) = (cx * 16 + x, cz * 16 + z);
-            let own = column_height(chunk, IVec3::new(x, 0, z));
-            for (nx, nz) in [(wx - 1, wz), (wx + 1, wz), (wx, wz - 1), (wx, wz + 1)] {
-                if key(IVec3::new(nx, 0, nz)) == (cx, cz) {
+            let own = heights[x as usize][z as usize];
+            for (nx, nz) in [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
+                if !(0..16).contains(&nx) || !(0..16).contains(&nz) {
                     continue;
                 }
-                let other = height(level, nx, nz);
+                let other = heights[nx as usize][nz as usize];
                 if other != own {
-                    let column = |y| IVec3::new(nx, y, nz);
+                    let column = |y| origin + IVec3::new(nx, y, nz);
                     schedule(
                         level,
                         Kind::Sky,
@@ -388,6 +406,47 @@ pub fn generated(level: &mut impl Level, (cx, cz): ChunkKey, chunk: &Chunk) {
                         column(own.max(other)),
                     );
                 }
+            }
+        }
+    }
+    for dx in -1..=1 {
+        for dz in -1..=1 {
+            if (dx, dz) == (0, 0) || !level.loaded((cx + dx, cz + dz)) {
+                continue;
+            }
+            // The columns of this chunk touching that neighbour, and the neighbour's touching
+            // this chunk: a side strip for a side neighbour, a corner column for a diagonal one.
+            let span = |d: i32| match d {
+                -1 => (0, 0, -1),
+                1 => (15, 15, 16),
+                _ => (0, 15, 0),
+            };
+            let (x0, x1, ox) = span(dx);
+            let (z0, z1, oz) = span(dz);
+            let theirs = |v: i32, d: i32, o: i32| if d == 0 { v } else { o };
+            let boxes = [
+                (IVec3::new(x0, 0, z0), IVec3::new(x1, 0, z1)),
+                (
+                    IVec3::new(theirs(x0, dx, ox), 0, theirs(z0, dz, oz)),
+                    IVec3::new(theirs(x1, dx, ox), 0, theirs(z1, dz, oz)),
+                ),
+            ];
+            // Above both strips' heights everything already holds full skylight.
+            let mut top = 0;
+            for (min, max) in boxes {
+                for x in min.x..=max.x {
+                    for z in min.z..=max.z {
+                        top = top.max(height(level, origin.x + x, origin.z + z));
+                    }
+                }
+            }
+            for (min, max) in boxes {
+                schedule(
+                    level,
+                    Kind::Sky,
+                    origin + min,
+                    origin + max + IVec3::new(0, top.min(127), 0),
+                );
             }
         }
     }
