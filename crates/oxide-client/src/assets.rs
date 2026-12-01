@@ -61,7 +61,6 @@ pub struct UiAssets {
     pub cloud_size: [u32; 2],
     pub layers: Vec<RgbaImage>,
     pub glyph_widths: [u8; 256],
-    pub instrument_source: Option<Box<[RgbaImage; 2]>>,
 }
 
 impl Default for UiAssets {
@@ -189,7 +188,6 @@ impl Default for UiAssets {
             item_size: [256; 2],
             cloud_size: [256; 2],
             glyph_widths,
-            instrument_source: None,
         }
     }
 }
@@ -680,13 +678,6 @@ impl Atlas {
     }
     pub fn with_pack(mut self, path: &Path) -> Result<Self> {
         // TexturePackCustom.getResourceAsStream: exact ZIP entries, then classpath resources.
-        // TextureCompassFX / TextureWatchFX load their original sprites directly from the classpath.
-        if self.ui.instrument_source.is_none() {
-            self.ui.instrument_source = Some(Box::new([
-                self.ui.layers[2].clone(),
-                self.ui.layers[13].clone(),
-            ]));
-        }
         let mut archive = match zip::ZipArchive::new(File::open(path)?) {
             Ok(archive) => archive,
             Err(_) => return Ok(self),
