@@ -209,7 +209,10 @@ fn chat_links_need_confirmation() {
     assert!(hits.len() > 1, "long link should span lines");
     assert!(hits.iter().all(|(_, link)| link == &url));
     let rect = hits[0].0;
-    assert!(gui.click_chat_link([rect[0] + 1., rect[1] + 1.], (320, 240)));
+    assert_eq!(
+        gui.click_chat_link([rect[0] + 1., rect[1] + 1.], (320, 240)),
+        Some(super::ChatLink::Web)
+    );
     assert_eq!(gui.pending_link.as_deref(), Some(url.as_str()));
     assert_eq!(gui.input, "draft message");
     let buttons = super::buttons(&gui, 320., 240.);
@@ -256,6 +259,32 @@ fn chat_preferences_apply() {
 }
 
 #[test]
+fn screenshot_lines_link_to_the_folder() {
+    use super::*;
+    let now = Instant::now();
+    let chat = ["oxide-1.png", "oxide-2.png"]
+        .map(|name| (format!("{SCREENSHOT_SAVED}{name}"), now))
+        .into();
+    let mut gui = Gui::new(false);
+    gui.open_chat(false);
+    // Only the announced screenshot links, and without the website setting.
+    gui.screenshots.push("oxide-2.png".into());
+    gui.options.chat_links = false;
+    let size = (320, 240);
+    gui.build(size, [0.; 2], &[6; 256], Some(&chat));
+    let hits = gui.chat_link_hits.borrow().clone();
+    assert_eq!(hits.len(), 1);
+    let [x, y, width, height] = hits[0].0;
+    assert_eq!(width, 6. * "oxide-2.png".len() as f32);
+    assert_eq!(
+        gui.click_chat_link([x + width / 2., y + height / 2.], size),
+        Some(ChatLink::Screenshots)
+    );
+    // No website prompt for the game's own folder.
+    assert!(gui.pending_link.is_none());
+}
+
+#[test]
 fn scaled_chat_stays_clickable() {
     let now = std::time::Instant::now();
     let url = "https://example.com/community";
@@ -289,7 +318,10 @@ fn scaled_chat_stays_clickable() {
             mesh.vertices.last().unwrap().position,
             baseline.vertices.last().unwrap().position
         );
-        assert!(gui.click_chat_link([x + width / 2., y + height / 2.], size));
+        assert!(
+            gui.click_chat_link([x + width / 2., y + height / 2.], size)
+                .is_some()
+        );
         assert_eq!(gui.pending_link.as_deref(), Some(url));
         gui.pending_link = None;
     }
