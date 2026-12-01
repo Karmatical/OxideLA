@@ -71,12 +71,53 @@ folder, and they play as they arrive.
 | E, Q | Inventory, drop item |
 | T, / | Chat, command |
 | Left Ctrl | Zoom |
-| B (hold) | Emote wheel: move the mouse to pick, let go to play |
+| B (hold) | Emote wheel: move the mouse to pick, let go to play; scroll for more emotes, drag one to move it |
 | M, X, C | Minimap settings, large map, add waypoint |
 | O, R, U | Item list, recipes, uses (in a container) |
 | F1, F2, F3, F5 | Hide HUD, screenshot, debug screen, camera view |
 
 Keys can be changed under **Options > Controls**. Game controllers work too.
+
+## Emotes
+
+Hold **B** for the emote wheel. Other Oxide players see your emotes on servers that run
+HydraProtocol.
+
+The wheel holds the emotes you use most; every other emote waits on the **More** pages after
+it (scroll to reach them). Click an emote there to play it, drag it onto a wheel slot to put it
+on the wheel, or drag a wheel emote onto More to take it off.
+
+**Making your own (debug builds).** The emote editor is a developer's tool: it is only in
+builds made without `--release`. Right click an emote on the wheel to open it in the editor,
+or right click an empty slot for a new one. In the editor:
+
+- Click a limb on the player (or its name on the left) to choose it; drag in the view to turn
+  the camera, scroll to move it in and out.
+- Drag a value on the right sideways to change it (Shift for fine steps, the mouse wheel for
+  whole steps, right click to reset). Each change sets a key at the playhead. Limbs and the
+  torso bend in the middle as well as turn.
+- Drag along the timeline to move the playhead, or drag a key to move it in time.
+- Space plays, the arrow keys step, Delete removes the chosen limb's keys at the playhead,
+  Ctrl+C / Ctrl+V copy and paste a pose, Ctrl+Z / Ctrl+Y undo and redo, Ctrl+S saves.
+
+- **Import** converts another program's animation to fit the player: a binary `.fbx` put in
+  the `emotes` folder, or dropped on the window. The skeleton's joints are found by name
+  (Unreal, Mixamo and Blender-style names are known) and its motion is refitted to the
+  player's proportions and bends. **Blend end to start**, under **Clip**, closes a motion that
+  does not quite loop.
+
+Emotes are saved as `.json` files in the `emotes` folder of the client's data folder, and files
+dropped there (Emotecraft's too) appear among the wheel's emotes the next time it opens. The
+file format is described at the top of `crates/oxide-client/src/entity/emote.rs`.
+
+**Custom models.** An emote can bring models with it: a hat, something in the hand, a chair.
+Make the model in [Blockbench](https://www.blockbench.net) as a *Bedrock Entity*, export its
+geometry (`name.geo.json`) and texture (`name.png`), and put both in `emotes/models`. In the
+editor choose **Add model**, then what it rides on (the head, a hand, the hips, ...). A model
+is drawn where it was made, over a player standing at the origin, so model it over Blockbench's
+player and it will sit right. Groups named after the player's own (`head`, `rightArm`,
+`right_forearm`, ...) ride that part by themselves. The model's own groups can be keyed like
+limbs. Textures are drawn at up to 64 by 64 pixels; larger ones are scaled down.
 
 ## Development checks
 
