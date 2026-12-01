@@ -3,7 +3,7 @@ use crate::{block, chunk::CHUNK_HEIGHT};
 use bytemuck::{Pod, Zeroable};
 use glam::IVec3;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use crate::terrain::{ChunkPos, Terrain};
 
@@ -138,6 +138,27 @@ pub fn set_opaque_tiles(tiles: [u64; 4]) {
     for (slot, bits) in OPAQUE_TILES.iter().zip(tiles) {
         slot.store(bits, Ordering::Relaxed);
     }
+}
+
+/// The grass block's item tint as 0xRRGGBB. Defaults to Beta's grasscolor.png
+/// at the climate GrassBlockRenderFix uses until an atlas sets its own.
+static ITEM_GRASS_TINT: AtomicU32 = AtomicU32::new(0x8bc049);
+
+/// GrassBlockRenderFix tints grass items with ColorizerGrass.getGrassColor(0.96, 0.44),
+/// so texture packs that change grasscolor.png change the item too.
+pub fn set_item_grass_tint(colors: &crate::biome::ColorMaps) {
+    ITEM_GRASS_TINT.store(item_grass_color(colors), Ordering::Relaxed);
+}
+
+fn item_grass_color(colors: &crate::biome::ColorMaps) -> u32 {
+    let [r, g, b] = colors
+        .color(false, 0.96, 0.44)
+        .map(|c| (c * 255.).round() as u32);
+    r << 16 | g << 8 | b
+}
+
+fn item_grass_tint() -> [f32; 3] {
+    crate::biome::rgb(ITEM_GRASS_TINT.load(Ordering::Relaxed))
 }
 
 /// Plain atlas faces (modes 0-2) on opaque tiles never discard a fragment.
@@ -396,9 +417,11 @@ fn is_common_terrain_cube(id: u8) -> bool {
 pub(crate) fn material(id: u8, state: u8, face: &Face) -> (u8, [f32; 3], f32) {
     let white = [1.; 3];
     match id {
-        block::GRASS if face.normal == IVec3::Y => (0, [0.57, 0.79, 0.32], 0.),
+        // GrassBlockRenderFix's item: a tinted top, dirt below, and sides with the
+        // tinted overlay. World faces take their biome tint in face_material.
+        block::GRASS if face.normal == IVec3::Y => (0, item_grass_tint(), 0.),
         block::GRASS if face.normal == IVec3::NEG_Y => (2, white, 0.),
-        block::GRASS => (3, [0.57, 0.79, 0.32], 1.),
+        block::GRASS => (3, item_grass_tint(), 1.),
         block::STONE => (1, white, 0.),
         block::DIRT => (2, white, 0.),
         block::COBBLESTONE => (16, white, 0.),

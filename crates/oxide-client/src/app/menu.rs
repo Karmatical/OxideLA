@@ -290,6 +290,7 @@ impl App {
         renderer.reload_assets(&atlas);
         // Set before the remesh below, which sorts faces by these tiles.
         mesh::set_opaque_tiles(atlas.opaque_tiles());
+        mesh::set_item_grass_tint(&atlas.colors);
         self.appearances = appearances;
         self.atlas = atlas;
         self.minimap_palette = minimap::Palette::from_atlas(&self.atlas.pixels);
