@@ -625,23 +625,26 @@ fn grounded_position_sets_flag() -> Result<()> {
 }
 
 #[test]
-fn establish_channel_reads_host_port_and_version() -> Result<()> {
-    let bytes = establish_channel("hydra.example.net", 25570, 1)?;
+fn establish_channel_reads_host_port_version_and_token() -> Result<()> {
+    let bytes = establish_channel("hydra.example.net", 25570, 1, "0123abcd")?;
     assert_eq!(&bytes[..3], &[252, 0, 17]);
     match read_packet(&mut &bytes[..])? {
         Packet::EstablishChannel {
             host,
             port,
             protocol_version,
+            token,
         } => assert_eq!(
-            (host.as_str(), port, protocol_version),
-            ("hydra.example.net", 25570, 1)
+            (host.as_str(), port, protocol_version, token.as_str()),
+            ("hydra.example.net", 25570, 1, "0123abcd")
         ),
         other => panic!("{other:?}"),
     }
     let longest = "h".repeat(HYDRA_CHANNEL_HOST_LIMIT);
-    assert!(read_packet(&mut &establish_channel(&longest, 1, 1)?[..]).is_ok());
+    assert!(read_packet(&mut &establish_channel(&longest, 1, 1, "t")?[..]).is_ok());
     let too_long = "h".repeat(HYDRA_CHANNEL_HOST_LIMIT + 1);
-    assert!(read_packet(&mut &establish_channel(&too_long, 1, 1)?[..]).is_err());
+    assert!(read_packet(&mut &establish_channel(&too_long, 1, 1, "t")?[..]).is_err());
+    let long_token = "t".repeat(HYDRA_CHANNEL_TOKEN_LIMIT + 1);
+    assert!(read_packet(&mut &establish_channel("h", 1, 1, &long_token)?[..]).is_err());
     Ok(())
 }

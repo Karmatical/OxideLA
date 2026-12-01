@@ -169,7 +169,8 @@ pub enum Packet {
     Respawn(Option<i8>),
     Chat(String),
     Disconnect(String),
-    /// Hydra Protocol Packet252EstablishChannel: open the TCPModem side channel at host:port.
+    /// Hydra Protocol Packet252EstablishChannel: open the TCPModem side channel at host:port
+    /// and present `token` there, which tells the server which player the channel belongs to.
     /// Sent by a Hydra server that saw [`HYDRA_LOGIN_DIMENSION`] in our Packet1Login. The port
     /// is the raw Java int; the channel code validates it. The browser build ignores it.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -177,6 +178,7 @@ pub enum Packet {
         host: String,
         port: i32,
         protocol_version: i32,
+        token: String,
     },
     /// Alpha: the player's own inventory, -1 main, -2 crafting grid, -3 armour.
     PlayerInventory {
@@ -416,6 +418,7 @@ fn read_packet_body(read: &mut impl Read, id: u8) -> Result<Packet> {
             host: read.read_java_string16(HYDRA_CHANNEL_HOST_LIMIT)?,
             port: read.read_java_int()?,
             protocol_version: read.read_java_int()?,
+            token: read.read_java_string16(HYDRA_CHANNEL_TOKEN_LIMIT)?,
         },
         // Fixed-size client-bound packet bodies.
         4 => Packet::Time(read.read_java_long()?),
@@ -980,14 +983,22 @@ pub fn handshake(username: &str) -> Result<Vec<u8>> {
 pub const HYDRA_LOGIN_DIMENSION: i8 = 0b0000_0101;
 /// Longest host, in UTF-16 units, that Packet252EstablishChannel may carry.
 pub const HYDRA_CHANNEL_HOST_LIMIT: usize = 64;
+/// Longest channel token, in UTF-16 units.
+pub const HYDRA_CHANNEL_TOKEN_LIMIT: usize = 64;
 
-/// Packet252EstablishChannel as a Hydra server writes it: host, port, protocol version.
+/// Packet252EstablishChannel as a Hydra server writes it: host, port, protocol version, token.
 #[cfg(test)]
-pub fn establish_channel(host: &str, port: i32, protocol_version: i32) -> Result<Vec<u8>> {
+pub fn establish_channel(
+    host: &str,
+    port: i32,
+    protocol_version: i32,
+    token: &str,
+) -> Result<Vec<u8>> {
     let mut bytes = vec![252];
     bytes.write_java_string16(host)?;
     bytes.write_java_int(port)?;
     bytes.write_java_int(protocol_version)?;
+    bytes.write_java_string16(token)?;
     Ok(bytes)
 }
 

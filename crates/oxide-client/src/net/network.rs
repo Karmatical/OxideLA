@@ -200,9 +200,9 @@ impl Connection {
                         Packet::Ignored=>{},
                         // A Hydra server answers our login's dimension marker, possibly before
                         // its own Packet1Login. A bad offer never costs the game connection.
-                        Packet::EstablishChannel{host,port,protocol_version}=>{
+                        Packet::EstablishChannel{host,port,protocol_version,token}=>{
                             let offer=if login_sent {
-                                reader_hydra.establish(&host,port,protocol_version)
+                                reader_hydra.establish(&host,port,protocol_version,&token)
                             } else {
                                 Err(anyhow::anyhow!("offered before our login"))
                             };
@@ -256,10 +256,9 @@ impl Connection {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Connection {
-    /// The Hydra Protocol side channel, once the server offered it and it is connected.
-    #[cfg_attr(not(test), allow(dead_code))] // the entry point for features built on the channel
-    pub fn hydra_channel(&self) -> Option<Arc<tcpmodem::Multiplexer>> {
-        self.hydra.multiplexer()
+    /// The Hydra Protocol side channel; it does nothing until the server offers one.
+    pub fn hydra(&self) -> &crate::hydra::HydraChannel {
+        &self.hydra
     }
 }
 
@@ -450,6 +449,8 @@ pub struct Session {
     pub spawn: Option<Pose>,
     last_region: Instant,
     last_position: Instant,
+    /// The other players' emotes, from a Hydra server's channel.
+    remote_emotes: remote_emotes::RemoteEmotes,
 }
 
 impl Session {
@@ -753,6 +754,7 @@ impl Session {
             spawn: None,
             last_region: Instant::now(),
             last_position: Instant::now(),
+            remote_emotes: Default::default(),
         }
     }
 
@@ -1227,6 +1229,7 @@ mod alpha;
 mod commands;
 mod local;
 mod poll;
+mod remote_emotes;
 
 #[cfg(test)]
 mod tests;

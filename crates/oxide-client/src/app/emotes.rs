@@ -1,5 +1,6 @@
 //! The emote wheel's key and the local player's emote: starting it, the camera that shows it
-//! and what ends it.
+//! and what ends it. On a Hydra server the emote is shared with the other players' clients, and
+//! theirs are shown here (`network::Session::advance_remote_emotes`).
 
 use super::*;
 
@@ -98,7 +99,12 @@ impl App {
         {
             return;
         }
-        local.emote = Some(emote::Playing::new(clip, now));
+        local.emote = Some(emote::Playing::new(clip.clone(), now));
+        // Other Oxide players see it too, where the server runs HydraProtocol.
+        self.emote_shared = self
+            .remote
+            .as_ref()
+            .is_some_and(|session| session.share_emote(&clip));
         self.emote_anchor = self.player.feet;
         if self.perspective == camera::Perspective::FirstPerson {
             self.emote_view = Some(self.perspective);
@@ -122,6 +128,7 @@ impl App {
             || self.gui.screen != gui::Screen::Game
             || (self.captured && (self.attacking || self.using_item));
         let moved = self.player.feet.distance_squared(self.emote_anchor) > MOVED * MOVED;
+        let mut fading = false;
         let playing = self
             .local_entities
             .tracked
@@ -134,11 +141,22 @@ impl App {
                 if interrupted || busy || (moved && playing.clip.cancel_on_move) {
                     playing.stop(now);
                 }
+                fading = playing.stopping();
                 if playing.finished(now) {
                     local.emote = None;
                 }
                 local.emote.is_some()
             });
+        // The other players' clients fade it out when it starts fading here.
+        if self.emote_shared && (fading || !playing) {
+            self.emote_shared = false;
+            if let Some(session) = &self.remote {
+                session.share_emote_stop();
+            }
+        }
+        if let Some(session) = &mut self.remote {
+            session.advance_remote_emotes(now);
+        }
         if !playing && let Some(view) = self.emote_view.take() {
             // F5 during the emote keeps the view the player chose.
             if self.perspective == camera::Perspective::Front {

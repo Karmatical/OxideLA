@@ -186,10 +186,18 @@ pub struct Clip {
     pub cancel_on_move: bool,
     pub head_follows_look: bool,
     tracks: Vec<Track>,
+    /// The JSON the clip was read from, as it is sent to other players' clients.
+    pub source: Arc<str>,
 }
 impl Clip {
     /// A clip from either format this client reads: its own, or Emotecraft's.
     pub fn parse(id: &str, text: &str) -> Result<Self> {
+        let mut clip = Self::parse_json(id, text)?;
+        clip.source = Arc::from(text);
+        Ok(clip)
+    }
+
+    fn parse_json(id: &str, text: &str) -> Result<Self> {
         let json: Value = serde_json::from_str(text).context("Emote is not valid JSON")?;
         if json["emote"].is_object() {
             return emotecraft::import(id, &json).context("Emotecraft emote");
@@ -264,6 +272,7 @@ impl Clip {
             cancel_on_move: flag("cancel_on_move", true)?,
             head_follows_look: flag("head_follows_look", true)?,
             tracks,
+            source: Arc::from(""),
         })
     }
 
@@ -386,6 +395,11 @@ impl Playing {
     /// Starts fading out; the clip keeps moving until it is `finished`.
     pub fn stop(&mut self, now: Instant) {
         self.stopped.get_or_insert(now);
+    }
+
+    /// Whether `stop` was called: the clip is fading out.
+    pub fn stopping(&self) -> bool {
+        self.stopped.is_some()
     }
 
     fn ticks(&self, now: Instant) -> f32 {

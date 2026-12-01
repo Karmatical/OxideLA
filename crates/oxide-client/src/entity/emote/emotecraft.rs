@@ -377,6 +377,7 @@ pub(super) fn import(id: &str, json: &Value) -> Result<Clip> {
             cancel_on_move: true,
             head_follows_look,
             tracks,
+            source: Arc::from(""),
         }
     } else {
         Clip {
@@ -390,6 +391,7 @@ pub(super) fn import(id: &str, json: &Value) -> Result<Clip> {
             cancel_on_move: true,
             head_follows_look,
             tracks,
+            source: Arc::from(""),
         }
     })
 }

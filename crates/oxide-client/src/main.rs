@@ -512,6 +512,7 @@ fn main() -> Result<()> {
         emote_wheel: Default::default(),
         emote_view: None,
         emote_anchor: glam::DVec3::ZERO,
+        emote_shared: false,
         zoom_mouse: Default::default(),
         feedback: Vec::new(),
         cursor: [0.; 2],
@@ -656,6 +657,8 @@ struct App {
     emote_view: Option<camera::Perspective>,
     /// Where the player stood when the emote began.
     emote_anchor: glam::DVec3,
+    /// The emote playing was sent to the Hydra channel, so its end is owed there too.
+    emote_shared: bool,
     zoom_mouse: camera::MouseSmoothing,
     feedback: Vec<(targeting::BlockHit, u8, Instant)>,
     cursor: [f32; 2],
