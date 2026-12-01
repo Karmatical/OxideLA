@@ -7,26 +7,43 @@
 //! ```json
 //! {
 //!   "format": 1, "name": "Wave", "length": 40,
-//!   "loop": false, "loop_start": 0, "fade_in": 3, "fade_out": 4, "cancel_on_move": true,
+//!   "loop": false, "loop_start": 0, "fade_in": 3, "fade_out": 4,
+//!   "cancel_on_move": true, "head_follows_look": true,
 //!   "bones": {
 //!     "right_arm": {
-//!       "rot":  [{"t": 0, "v": [0, 0, 0]}, {"t": 6, "v": [0, 0, 115], "ease": "in_out"}],
-//!       "pos":  [{"t": 0, "v": [0, 0, 0]}],
-//!       "bend": [{"t": 6, "v": [70, 90]}]
+//!       "rot":   [{"t": 0, "v": [0, 0, 0]}, {"t": 6, "v": [0, 0, 115], "ease": "in_out"}],
+//!       "pos":   [{"t": 0, "v": [0, 0, 0]}],
+//!       "bend":  [{"t": 6, "v": [70, 90]}],
+//!       "scale": [{"t": 0, "v": 1}]
 //!     }
 //!   }
 //! }
 //! ```
 //!
-//! Bones: `root` (the whole model, turning about the hips), `head`, `body`, `right_arm`,
-//! `left_arm`, `right_leg`, `left_leg`. Channels: `rot` (pitch, yaw, roll), `pos` and, for limbs,
-//! `bend` (the elbow's or knee's angle, then the turn of its hinge about the limb; a bare number
-//! is the angle alone). A positive bend is the natural one: forearms fold forward, shins back.
-//! A bone keeps its vanilla motion on every channel a clip leaves out, so a clip that only
-//! keys an arm can play over a walk. The head's rotation adds to where the player looks.
-//! `ease` shapes the way into its key: `linear`, `in`, `out`, `in_out` or `step`.
+//! Bones: `root` (the whole model, turning about the hips and growing from the feet), `torso`,
+//! `head`, `right_arm`, `left_arm`, `right_leg`, `left_leg`. The head and the arms ride on the
+//! torso's upper half.
 //!
-//! Names this version does not know are skipped, so later clips still load here.
+//! Channels:
+//! - `rot`: pitch, yaw, roll. The torso's turns its box alone, as vanilla's sneak does.
+//! - `pos`: an offset from where the bone sits.
+//! - `bend` (torso and limbs): the fold halfway down the bone, as `[angle, turn, twist]`, the
+//!   last two optional (a bare number is the angle). A positive angle is the natural fold:
+//!   forearms forward, shins back, the torso bowing forward at the waist. `turn` swings the
+//!   fold's hinge about the bone's length, so a torso turned 90 leans sideways. `twist` turns
+//!   the folded half about that length: the torso's twists the shoulders over the hips.
+//! - `scale` (root, head and limbs): `[x, y, z]`, or one number for all three, about the
+//!   bone's pivot.
+//!
+//! A bone keeps its vanilla motion on every channel a clip leaves out, so a clip that only
+//! keys an arm can play over a walk. The head's rotation adds to where the player looks,
+//! unless `head_follows_look` is false. `ease` shapes the way into its key: `linear`, `in`,
+//! `out`, `in_out` or `step`.
+//!
+//! Names this version does not know are skipped, so later clips still load here. Emotecraft's
+//! own JSON files load too (`emotecraft`).
+
+mod emotecraft;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -34,13 +51,15 @@ use std::{path::Path, sync::Arc};
 use web_time::Instant;
 
 pub const TICKS_PER_SECOND: f32 = 20.;
+/// How long a one-shot clip's preview rests on its last pose before it replays, in ticks.
+const PREVIEW_PAUSE: f32 = 12.;
 const FORMAT: u64 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bone {
     Root,
     Head,
-    Body,
+    Torso,
     RightArm,
     LeftArm,
     RightLeg,
@@ -50,7 +69,7 @@ pub const BONES: usize = 7;
 const BONE_NAMES: [(&str, Bone); BONES] = [
     ("root", Bone::Root),
     ("head", Bone::Head),
-    ("body", Bone::Body),
+    ("torso", Bone::Torso),
     ("right_arm", Bone::RightArm),
     ("left_arm", Bone::LeftArm),
     ("right_leg", Bone::RightLeg),
@@ -62,6 +81,19 @@ enum Channel {
     Rot,
     Pos,
     Bend,
+    Scale,
+}
+impl Channel {
+    /// The channel a bone has under this name, if it has one.
+    fn named(name: &str, bone: Bone) -> Option<Self> {
+        match name {
+            "rot" => Some(Self::Rot),
+            "pos" => Some(Self::Pos),
+            "bend" if !matches!(bone, Bone::Root | Bone::Head) => Some(Self::Bend),
+            "scale" if bone != Bone::Torso => Some(Self::Scale),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,8 +152,9 @@ impl Track {
 pub struct BonePose {
     pub rot: Option<[f32; 3]>,
     pub pos: Option<[f32; 3]>,
-    /// The joint's angle, then its hinge's turn about the limb.
-    pub bend: Option<[f32; 2]>,
+    /// The fold's angle, its hinge's turn about the bone, and the folded half's twist.
+    pub bend: Option<[f32; 3]>,
+    pub scale: Option<[f32; 3]>,
 }
 
 /// A sampled clip with how far it has faded in (0 to 1).
@@ -129,6 +162,8 @@ pub struct BonePose {
 pub struct Pose {
     pub weight: f32,
     pub bones: [BonePose; BONES],
+    /// Whether the head's rotation adds to where the player looks, or replaces it.
+    pub head_follows_look: bool,
 }
 impl Pose {
     pub fn bone(&self, bone: Bone) -> &BonePose {
@@ -149,11 +184,16 @@ pub struct Clip {
     pub fade_out: f32,
     /// Walking, jumping or being pushed ends the clip.
     pub cancel_on_move: bool,
+    pub head_follows_look: bool,
     tracks: Vec<Track>,
 }
 impl Clip {
+    /// A clip from either format this client reads: its own, or Emotecraft's.
     pub fn parse(id: &str, text: &str) -> Result<Self> {
         let json: Value = serde_json::from_str(text).context("Emote is not valid JSON")?;
+        if json["emote"].is_object() {
+            return emotecraft::import(id, &json).context("Emotecraft emote");
+        }
         let format = json["format"].as_u64().context("Emote has no format")?;
         ensure!(
             format == FORMAT,
@@ -188,18 +228,8 @@ impl Clip {
                     .as_object()
                     .with_context(|| format!("Emote bone {bone_name} must be an object"))?;
                 for (channel_name, keys) in channels {
-                    let channel = match channel_name.as_str() {
-                        "rot" => Channel::Rot,
-                        "pos" => Channel::Pos,
-                        "bend"
-                            if matches!(
-                                bone,
-                                Bone::RightArm | Bone::LeftArm | Bone::RightLeg | Bone::LeftLeg
-                            ) =>
-                        {
-                            Channel::Bend
-                        }
-                        _ => continue,
+                    let Some(channel) = Channel::named(channel_name, bone) else {
+                        continue;
                     };
                     let keys = parse_keys(keys, channel)
                         .with_context(|| format!("Emote track {bone_name}.{channel_name}"))?;
@@ -223,16 +253,16 @@ impl Clip {
         );
         Ok(Self {
             id: id.to_owned(),
-            name: json["name"].as_str().map_or_else(
-                || id.to_owned(),
-                |name| name.chars().filter(|c| !c.is_control()).take(24).collect(),
-            ),
+            name: json["name"]
+                .as_str()
+                .map_or_else(|| id.to_owned(), display_name),
             length,
             looping,
             loop_start,
             fade_in: number("fade_in", 3.)?,
             fade_out: number("fade_out", 4.)?,
             cancel_on_move: flag("cancel_on_move", true)?,
+            head_follows_look: flag("head_follows_look", true)?,
             tracks,
         })
     }
@@ -246,16 +276,25 @@ impl Clip {
         };
         let mut bones = [BonePose::default(); BONES];
         for track in &self.tracks {
-            let [x, y, z] = track.sample(tick);
+            let value = track.sample(tick);
             let bone = &mut bones[track.bone as usize];
             match track.channel {
-                Channel::Rot => bone.rot = Some([x, y, z].map(f32::to_radians)),
-                Channel::Pos => bone.pos = Some([x, y, z]),
-                Channel::Bend => bone.bend = Some([x, y].map(f32::to_radians)),
+                Channel::Rot => bone.rot = Some(value.map(f32::to_radians)),
+                Channel::Pos => bone.pos = Some(value),
+                Channel::Bend => bone.bend = Some(value.map(f32::to_radians)),
+                Channel::Scale => bone.scale = Some(value.map(|v| v.clamp(0.05, 8.))),
             }
         }
         bones
     }
+}
+
+/// A name as the wheel can draw it.
+fn display_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control() && *c != '§')
+        .take(24)
+        .collect()
 }
 
 fn parse_keys(keys: &Value, channel: Channel) -> Result<Vec<Key>> {
@@ -271,10 +310,26 @@ fn parse_keys(keys: &Value, channel: Channel) -> Result<Vec<Key>> {
         );
         let mut value = [0.; 3];
         match (&key["v"], channel) {
-            (Value::Number(angle), Channel::Bend) => value[0] = angle.as_f64().unwrap_or(0.) as f32,
+            (Value::Number(number), Channel::Bend) => {
+                value[0] = number.as_f64().unwrap_or(0.) as f32
+            }
+            (Value::Number(number), Channel::Scale) => {
+                value = [number.as_f64().unwrap_or(1.) as f32; 3]
+            }
             (Value::Array(list), _) => {
-                let wanted = if channel == Channel::Bend { 2 } else { 3 };
-                ensure!(list.len() == wanted, "key value needs {wanted} numbers");
+                let fits = match channel {
+                    Channel::Bend => (1..=3).contains(&list.len()),
+                    _ => list.len() == 3,
+                };
+                ensure!(
+                    fits,
+                    "key value needs {} numbers",
+                    if channel == Channel::Bend {
+                        "1 to 3"
+                    } else {
+                        "3"
+                    }
+                );
                 for (slot, number) in value.iter_mut().zip(list) {
                     *slot = number.as_f64().context("key value must be numbers")? as f32;
                 }
@@ -305,6 +360,8 @@ pub struct Playing {
     pub clip: Arc<Clip>,
     started: Instant,
     stopped: Option<Instant>,
+    /// A preview: shown at full weight, replaying a one-shot clip after a pause at its end.
+    preview: bool,
 }
 impl Playing {
     pub fn new(clip: Arc<Clip>, now: Instant) -> Self {
@@ -312,6 +369,17 @@ impl Playing {
             clip,
             started: now,
             stopped: None,
+            preview: false,
+        }
+    }
+
+    /// The clip as the wheel shows it, running since `started`.
+    pub fn preview(clip: Arc<Clip>, started: Instant) -> Self {
+        Self {
+            clip,
+            started,
+            stopped: None,
+            preview: true,
         }
     }
 
@@ -321,10 +389,18 @@ impl Playing {
     }
 
     fn ticks(&self, now: Instant) -> f32 {
-        now.saturating_duration_since(self.started).as_secs_f32() * TICKS_PER_SECOND
+        let ticks = now.saturating_duration_since(self.started).as_secs_f32() * TICKS_PER_SECOND;
+        if self.preview && !self.clip.looping {
+            ticks % (self.clip.length + PREVIEW_PAUSE)
+        } else {
+            ticks
+        }
     }
 
     fn weight(&self, now: Instant) -> f32 {
+        if self.preview {
+            return 1.;
+        }
         let ticks = self.ticks(now);
         let clip = &self.clip;
         let ramp = |elapsed: f32, fade: f32| {
@@ -347,7 +423,7 @@ impl Playing {
     }
 
     pub fn finished(&self, now: Instant) -> bool {
-        (!self.clip.looping && self.ticks(now) >= self.clip.length)
+        (!self.preview && !self.clip.looping && self.ticks(now) >= self.clip.length)
             || self.stopped.is_some_and(|stopped| {
                 now.saturating_duration_since(stopped).as_secs_f32() * TICKS_PER_SECOND
                     >= self.clip.fade_out
@@ -358,11 +434,12 @@ impl Playing {
         Pose {
             weight: self.weight(now),
             bones: self.clip.sample(self.ticks(now)),
+            head_follows_look: self.clip.head_follows_look,
         }
     }
 }
 
-const BUILT_IN: [(&str, &str); 6] = [
+const BUILT_IN: [(&str, &str); 7] = [
     ("wave", include_str!("../../../../assets/emotes/wave.json")),
     ("clap", include_str!("../../../../assets/emotes/clap.json")),
     (
@@ -378,12 +455,15 @@ const BUILT_IN: [(&str, &str); 6] = [
         "shrug",
         include_str!("../../../../assets/emotes/shrug.json"),
     ),
+    ("bow", include_str!("../../../../assets/emotes/bow.json")),
 ];
 
 /// The clips the wheel offers: the built-in ones, then the player's own.
 #[derive(Default)]
 pub struct Library {
     pub clips: Vec<Arc<Clip>>,
+    /// Why each file that did not load was skipped, for the wheel to show.
+    pub problems: Vec<String>,
 }
 impl Library {
     pub fn built_in() -> Self {
@@ -392,11 +472,12 @@ impl Library {
                 .iter()
                 .map(|(id, text)| Arc::new(Clip::parse(id, text).expect("built-in emote")))
                 .collect(),
+            problems: Vec::new(),
         }
     }
 
     /// The built-in clips with every `.json` in `folder`, in name order. A file named as a
-    /// built-in clip takes its place; one that does not load is reported and skipped.
+    /// built-in clip takes its place; one that does not load is noted and skipped.
     pub fn load(folder: &Path) -> Self {
         let mut library = Self::built_in();
         let Ok(entries) = crate::fs::read_dir(folder) else {
@@ -425,10 +506,14 @@ impl Library {
                         None => library.clips.push(clip),
                     }
                 }
-                Err(error) => eprintln!("Emote {} was skipped: {error:#}", path.display()),
+                Err(error) => library.problems.push(format!("{id}.json: {error:#}")),
             }
         }
         library
+    }
+
+    pub fn find(&self, id: &str) -> Option<&Arc<Clip>> {
+        self.clips.iter().find(|clip| clip.id == id)
     }
 }
 

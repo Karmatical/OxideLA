@@ -34,9 +34,20 @@ struct Part {
     rotation: Quat,
     inflation: f32,
     mirror: bool,
-    /// An elbow or knee halfway down the box: the angle its lower half turns by, about this
-    /// axis through the box's middle (Java box coordinates).
-    bend: Option<(f32, Vec3)>,
+    /// A fold halfway down the box, about its middle.
+    bend: Option<Bend>,
+    /// An emote's scale of the box about its pivot.
+    scale: Vec3,
+    /// Rides on the torso's upper half: the head and the arms, which a waist bend carries.
+    upper: bool,
+}
+
+/// An elbow, a knee or the waist: the turn one half of a box makes about its middle, in Java
+/// box coordinates. A limb's lower half moves; at the waist the upper half does.
+#[derive(Clone, Copy)]
+struct Bend {
+    turn: Quat,
+    upper: bool,
 }
 impl Part {
     fn new(pivot: [f32; 3], min: [f32; 3], size: [f32; 3], uv: [u8; 2]) -> Self {
@@ -49,6 +60,8 @@ impl Part {
             inflation: 0.,
             mirror: false,
             bend: None,
+            scale: Vec3::ONE,
+            upper: false,
         }
     }
     fn rotate(mut self, x: f32, y: f32, z: f32) -> Self {
@@ -74,10 +87,23 @@ impl Part {
         self.inflation = value;
         self
     }
-    /// Folds the lower half by an emote's `[angle, hinge turn]`. `forward` is -1 for an arm,
-    /// whose forearm folds toward the front, and 1 for a leg, whose shin folds back.
-    fn bend(mut self, [angle, turn]: [f32; 2], forward: f32) -> Self {
-        self.bend = (angle != 0.).then(|| (angle * forward, hinge(turn)));
+    /// Folds the lower half by an emote's `[angle, hinge turn, twist]`. `forward` is -1 for an
+    /// arm, whose forearm folds toward the front, and 1 for a leg, whose shin folds back.
+    fn bend(mut self, bend: [f32; 3], forward: f32) -> Self {
+        self.bend = bend_turn(bend, forward).map(|turn| Bend { turn, upper: false });
+        self
+    }
+    /// Folds the torso at the waist: its upper half leans and twists over the hips.
+    fn waist(mut self, bend: [f32; 3]) -> Self {
+        self.bend = bend_turn(bend, 1.).map(|turn| Bend { turn, upper: true });
+        self
+    }
+    fn upper(mut self) -> Self {
+        self.upper = true;
+        self
+    }
+    fn scaled(mut self, scale: [f32; 3]) -> Self {
+        self.scale = scale.into();
         self
     }
 }
@@ -87,17 +113,36 @@ fn hinge(turn: f32) -> Vec3 {
     Vec3::new(turn.cos(), 0., -turn.sin())
 }
 
-/// Where a bent box's corner goes. The upper half stays, the lower half turns about the joint,
-/// and the ring between them lies on the plane halfway, widened so both halves keep their
-/// section (a mitre, held to 1.6 so a tight fold does not grow a spike).
-fn bend_point(p: Vec3, joint: Vec3, axis: Vec3, angle: f32) -> Vec3 {
+/// The turn an emote's `[angle, hinge turn, twist]` gives the half of a box it moves: the
+/// twist about the box's length, then the fold about its hinge. `None` when it does neither.
+fn bend_turn([angle, turn, twist]: [f32; 3], forward: f32) -> Option<Quat> {
+    (angle != 0. || twist != 0.)
+        .then(|| Quat::from_axis_angle(hinge(turn), angle * forward) * Quat::from_rotation_y(twist))
+}
+
+/// Where a bent box's corner goes. One half stays, the other turns about the joint, and the
+/// ring between them goes half the way: half the twist, then onto the plane halfway through
+/// the fold, widened so both halves keep their section (a mitre, held to 1.6 so a tight fold
+/// does not grow a spike).
+fn bend_point(p: Vec3, joint: Vec3, bend: Bend) -> Vec3 {
     let d = p - joint;
-    if d.y < -1e-3 {
+    let below = if bend.upper { -d.y } else { d.y };
+    if below < -1e-3 {
         return p;
     }
-    if d.y > 1e-3 {
-        return joint + Quat::from_axis_angle(axis, angle) * d;
+    if below > 1e-3 {
+        return joint + bend.turn * d;
     }
+    // The turn as a twist about the box's length followed by a fold about a level hinge.
+    let q = bend.turn;
+    let twist = Quat::from_xyzw(0., q.y, 0., q.w);
+    let twist = if twist.length_squared() > 1e-12 {
+        twist.normalize()
+    } else {
+        Quat::IDENTITY
+    };
+    let (axis, angle) = (q * twist.inverse()).to_axis_angle();
+    let d = Quat::IDENTITY.slerp(twist, 0.5) * d;
     let along = axis * d.dot(axis);
     let mitre = (1. / (angle * 0.5).cos().abs().max(1e-3)).min(1.6);
     joint + along + Quat::from_axis_angle(axis, angle * 0.5) * (d - along) * mitre
@@ -130,18 +175,29 @@ struct Builder<'a> {
     angles: ModelAngles,
     /// An emote's move of the whole model, in model pixels with Y up from the feet.
     root: Option<Mat4>,
+    /// An emote's waist bend, in the same space: the turn of everything above the waist.
+    waist: Option<Mat4>,
 }
 impl Builder<'_> {
+    /// Takes the whole-model and waist moves of a pose's emote, for the parts added after.
+    fn rig(&mut self, pose: &BipedPose) {
+        self.root = pose.emote.root_matrix();
+        self.waist = pose.emote.waist_matrix(pose.body_y);
+    }
+
     fn add(&mut self, part: Part) {
         let java_min = Vec3::new(part.min.x, -part.min.y - part.size.y, part.min.z);
         let (rotation, stretch, scale, root) = (self.rotation, self.stretch, self.scale, self.root);
+        let waist = self.waist.filter(|_| part.upper);
         let place = |p: Vec3| {
+            let p = p * part.scale;
             let local = part.pivot + part.rotation * Vec3::new(p.x, -p.y, p.z);
+            let local = waist.map_or(local, |waist| waist.transform_point3(local));
             let local = root.map_or(local, |root| root.transform_point3(local));
             let local = crate::model_box::living_basis(Vec3::new(local.x, -local.y, local.z));
             rotation * (local * stretch) * scale
         };
-        let Some((angle, axis)) = part.bend else {
+        let Some(bend) = part.bend else {
             // Transform the eight shared corners before duplicating them for face UVs and
             // lighting.
             for face in crate::model_box::cuboid_transformed(
@@ -157,8 +213,9 @@ impl Builder<'_> {
             return;
         };
         // A bent box: its four sides are cut at the joint, so each half keeps flat faces.
-        let joint = java_min + part.size / 2.;
-        let place = |p: Vec3| place(bend_point(p, joint, axis, angle));
+        // The fold works on the scaled box, so `place` must not scale it again.
+        let joint = (java_min + part.size / 2.) * part.scale;
+        let place = |p: Vec3| place(bend_point(p * part.scale, joint, bend) / part.scale);
         let faces =
             crate::model_box::cuboid(java_min, part.size, part.uv, part.inflation, part.mirror);
         for (index, face) in faces.into_iter().enumerate() {
@@ -198,13 +255,16 @@ impl Builder<'_> {
             * Mat4::from_scale(Vec3::new(-self.scale, -self.scale, self.scale))
             * Mat4::from_translation(Vec3::new(0., -24., 0.));
         match self.root {
-            Some(root) => {
-                // Java coordinates and the root's mirror each other about Y = 12.
-                let flip = Mat4::from_translation(Vec3::new(0., 24., 0.))
-                    * Mat4::from_scale(Vec3::new(1., -1., 1.));
-                frame * flip * root * flip
-            }
+            Some(root) => frame * java_mirror() * root * java_mirror(),
             None => frame,
+        }
+    }
+
+    /// `java_frame` for what rides above the waist: the head's and the hand's items.
+    fn java_upper_frame(&self) -> Mat4 {
+        match self.waist {
+            Some(waist) => self.java_frame() * java_mirror() * waist * java_mirror(),
+            None => self.java_frame(),
         }
     }
 
@@ -266,33 +326,90 @@ struct BipedPose {
     /// What an emote adds to the vanilla pose; all zero without one.
     emote: EmotePose,
 }
+impl BipedPose {
+    fn head_pivot(&self) -> [f32; 3] {
+        let [x, z] = self.emote.head_shift;
+        [x, self.head_y, z]
+    }
 
-/// The parts of a pose only an emote sets: elbow and knee bends (`[angle, hinge turn]`, right
-/// then left) and the whole model's offset and turn about the hips, in Java's axes.
-#[derive(Clone, Copy, Default)]
+    /// A head box turned as the head is: its look, an emote's roll and scale, on the torso.
+    fn head(&self, part: Part) -> Part {
+        part.java_rotate(self.head[0], self.head[1], self.emote.head_roll)
+            .scaled(self.emote.head_scale)
+            .upper()
+    }
+}
+
+/// Java model coordinates (Y down, 24 at the feet) and the builder's (Y up from the feet) are
+/// each other's mirror about Y = 12: this maps either to the other.
+fn java_mirror() -> Mat4 {
+    Mat4::from_translation(Vec3::new(0., 24., 0.)) * Mat4::from_scale(Vec3::new(1., -1., 1.))
+}
+
+/// The parts of a pose only an emote sets, in Java's axes: bends (`[angle, hinge turn, twist]`;
+/// limbs are right then left), the head's roll and sideways shift, scales, and the whole
+/// model's offset, turn about the hips and scale from the feet.
+#[derive(Clone, Copy)]
 struct EmotePose {
-    arm_bends: [[f32; 2]; 2],
-    leg_bends: [[f32; 2]; 2],
-    root: Option<([f32; 3], [f32; 3])>,
+    arm_bends: [[f32; 3]; 2],
+    leg_bends: [[f32; 3]; 2],
+    waist: [f32; 3],
+    head_roll: f32,
+    /// The head's offset along X and Z; `BipedPose::head_y` has its height.
+    head_shift: [f32; 2],
+    head_scale: [f32; 3],
+    arm_scales: [[f32; 3]; 2],
+    leg_scales: [[f32; 3]; 2],
+    root: Option<([f32; 3], [f32; 3], [f32; 3])>,
+}
+impl Default for EmotePose {
+    fn default() -> Self {
+        Self {
+            arm_bends: [[0.; 3]; 2],
+            leg_bends: [[0.; 3]; 2],
+            waist: [0.; 3],
+            head_roll: 0.,
+            head_shift: [0.; 2],
+            head_scale: [1.; 3],
+            arm_scales: [[1.; 3]; 2],
+            leg_scales: [[1.; 3]; 2],
+            root: None,
+        }
+    }
 }
 impl EmotePose {
     /// The root's move in model pixels with Y up from the feet, as `Builder::root` takes it.
     fn root_matrix(&self) -> Option<Mat4> {
-        let ([x, y, z], [pitch, yaw, roll]) = self.root?;
+        let ([x, y, z], [pitch, yaw, roll], scale) = self.root?;
         let hips = Vec3::new(0., 12., 0.);
         Some(
             Mat4::from_translation(Vec3::new(x, -y, z) + hips)
                 * Mat4::from_quat(Quat::from_euler(glam::EulerRot::ZYX, -roll, yaw, -pitch))
-                * Mat4::from_translation(-hips),
+                * Mat4::from_translation(-hips)
+                * Mat4::from_scale(scale.into()),
         )
     }
+
+    /// The waist bend's turn of everything above it, as `Builder::waist` takes it. The waist is
+    /// halfway down the torso, whose top is `body_y` below the neck's usual height.
+    fn waist_matrix(&self, body_y: f32) -> Option<Mat4> {
+        let turn = bend_turn(self.waist, 1.)?;
+        // The same turn seen with Y up.
+        let turn = Quat::from_xyzw(-turn.x, turn.y, -turn.z, turn.w);
+        let waist = Vec3::new(0., 24. - (body_y + WAIST), 0.);
+        Some(Mat4::from_translation(waist) * Mat4::from_quat(turn) * Mat4::from_translation(-waist))
+    }
 }
+
+/// How far down the torso's box the waist is.
+const WAIST: f32 = 6.;
 
 /// The right arm's elbow in Java box coordinates, where a held item turns with the forearm.
 const ARM_JOINT: Vec3 = Vec3::new(-1., 4., 0.);
 
-/// Blends a playing emote over the vanilla pose by its weight. Limbs and the body turn to the
-/// clip's angles; the head's are added to where the player looks; offsets and bends are added.
+/// Blends a playing emote over the vanilla pose by its weight. Limbs and the torso turn to the
+/// clip's angles; the head's are added to where the player looks, or take its place; offsets,
+/// bends and scales are added.
 fn apply_emote(pose: &mut BipedPose, emote: &crate::emote::Pose) {
     use crate::emote::Bone;
     let w = emote.weight;
@@ -317,35 +434,53 @@ fn apply_emote(pose: &mut BipedPose, emote: &crate::emote::Pose) {
         emote
             .bone(bone)
             .bend
-            .map_or([0.; 2], |[angle, turn]| [angle * w, turn])
+            .map_or([0.; 3], |[angle, turn, twist]| [angle * w, turn, twist * w])
+    };
+    let scale = |bone: Bone| {
+        emote
+            .bone(bone)
+            .scale
+            .map_or([1.; 3], |scale| scale.map(|v| 1. + (v - 1.) * w))
     };
     for (i, bone) in [Bone::RightArm, Bone::LeftArm].into_iter().enumerate() {
         turn(&mut pose.arms[i], bone);
         shift(&mut pose.arm_pivots[i], bone);
         pose.emote.arm_bends[i] = bend(bone);
+        pose.emote.arm_scales[i] = scale(bone);
     }
     for (i, bone) in [Bone::RightLeg, Bone::LeftLeg].into_iter().enumerate() {
         turn(&mut pose.legs[i], bone);
         shift(&mut pose.leg_pivots[i], bone);
         pose.emote.leg_bends[i] = bend(bone);
+        pose.emote.leg_scales[i] = scale(bone);
     }
-    turn(&mut pose.body, Bone::Body);
-    if let Some([_, y, _]) = emote.bone(Bone::Body).pos {
+    turn(&mut pose.body, Bone::Torso);
+    if let Some([_, y, _]) = emote.bone(Bone::Torso).pos {
         pose.body_y += y * w;
     }
+    pose.emote.waist = bend(Bone::Torso);
     let head = emote.bone(Bone::Head);
-    if let Some([pitch, yaw, _]) = head.rot {
-        pose.head[0] += pitch * w;
-        pose.head[1] += yaw * w;
+    if let Some([pitch, yaw, roll]) = head.rot {
+        if emote.head_follows_look {
+            pose.head[0] += pitch * w;
+            pose.head[1] += yaw * w;
+        } else {
+            pose.head[0] += (pitch - pose.head[0]) * w;
+            pose.head[1] += (yaw - pose.head[1]) * w;
+        }
+        pose.emote.head_roll = roll * w;
     }
-    if let Some([_, y, _]) = head.pos {
+    if let Some([x, y, z]) = head.pos {
         pose.head_y += y * w;
+        pose.emote.head_shift = [x * w, z * w];
     }
+    pose.emote.head_scale = scale(Bone::Head);
     let root = emote.bone(Bone::Root);
-    if root.rot.is_some() || root.pos.is_some() {
+    if root.rot.is_some() || root.pos.is_some() || root.scale.is_some() {
         pose.emote.root = Some((
             root.pos.unwrap_or_default().map(|v| v * w),
             root.rot.unwrap_or_default().map(|v| v * w),
+            scale(Bone::Root),
         ));
     }
 }
@@ -581,6 +716,7 @@ fn build_filtered<'a>(
             tint,
             angles,
             root: None,
+            waist: None,
         };
         let swing = entity.swing_pair(now);
         match &entity.kind {
@@ -606,7 +742,8 @@ fn build_filtered<'a>(
                     } else {
                         [0., 0., 2.]
                     };
-                    let mut cape = Part::java(pivot, [-5., 0., -1.], [10., 16., 1.], [0, 0]);
+                    let mut cape =
+                        Part::java(pivot, [-5., 0., -1.], [10., 16., 1.], [0, 0]).upper();
                     // RenderPlayer applies the outer X rotation before the final
                     // Y flip (unlike ModelRenderer's own Euler order).
                     cape.rotation =
@@ -846,23 +983,22 @@ fn held_equipment(b: &mut Builder<'_>, entity: &Entity, now: Instant) {
         now,
         b.classic,
     );
-    b.root = pose.emote.root_matrix();
-    let root = b.java_frame();
+    b.rig(&pose);
+    let root = b.java_upper_frame();
     if let Some(stack) = entity.equipment[0] {
         let [x, y, z] = pose.arms[0];
-        // An emote's elbow carries the hand, and what it holds, with the forearm.
-        let [bend, turn] = pose.emote.arm_bends[0];
-        let elbow = if bend == 0. {
-            Mat4::IDENTITY
-        } else {
-            Mat4::from_translation(ARM_JOINT)
-                * Mat4::from_axis_angle(hinge(turn), -bend)
-                * Mat4::from_translation(-ARM_JOINT)
-        };
+        // An emote's elbow carries the hand, and what it holds, with the forearm, and its
+        // scale of the arm moves and sizes them with it.
+        let scale = Vec3::from(pose.emote.arm_scales[0]);
+        let joint = ARM_JOINT * scale;
+        let elbow = bend_turn(pose.emote.arm_bends[0], -1.).map_or(Mat4::IDENTITY, |turn| {
+            Mat4::from_translation(joint) * Mat4::from_quat(turn) * Mat4::from_translation(-joint)
+        });
         let arm = root
             * Mat4::from_translation(pose.arm_pivots[0].into())
             * Mat4::from_quat(Quat::from_euler(glam::EulerRot::ZYX, z, y, x))
             * elbow
+            * Mat4::from_scale(scale)
             * Mat4::from_scale(Vec3::splat(16.));
         crate::equipment::append(
             b.mesh,
@@ -890,16 +1026,17 @@ fn head_equipment(
             now,
             b.classic,
         );
-        b.root = pose.emote.root_matrix();
-        let root = b.java_frame();
+        b.rig(&pose);
+        let root = b.java_upper_frame();
         let head = root
-            * Mat4::from_translation(Vec3::new(0., pose.head_y, 0.))
+            * Mat4::from_translation(pose.head_pivot().into())
             * Mat4::from_quat(Quat::from_euler(
                 glam::EulerRot::ZYX,
-                0.,
+                pose.emote.head_roll,
                 pose.head[1],
                 pose.head[0],
             ))
+            * Mat4::from_scale(pose.emote.head_scale.into())
             * Mat4::from_scale(Vec3::splat(16.));
         let head = if crate::equipment::in_3d(stack) {
             head * Mat4::from_translation(Vec3::new(0., -0.25, 0.))
@@ -953,7 +1090,7 @@ fn armor(
         now,
         b.classic,
     );
-    b.root = pose.emote.root_matrix();
+    b.rig(&pose);
     for (slot, stack) in stacks.iter().enumerate() {
         let Some(stack) = stack else {
             continue;
@@ -965,9 +1102,13 @@ fn armor(
         let inflation = if slot == 2 { 0.5 } else { 1. };
         if slot == 0 {
             b.add(
-                Part::java([0., pose.head_y, 0.], [-4., -8., -4.], [8.; 3], [0, 0])
-                    .java_rotate(pose.head[0], pose.head[1], 0.)
-                    .inflate(inflation),
+                pose.head(Part::java(
+                    pose.head_pivot(),
+                    [-4., -8., -4.],
+                    [8.; 3],
+                    [0, 0],
+                ))
+                .inflate(inflation),
             );
         }
         if slot == 1 || slot == 2 {
@@ -980,6 +1121,7 @@ fn armor(
                     [16, 16],
                 )
                 .java_rotate(x, y, z)
+                .waist(pose.emote.waist)
                 .inflate(inflation),
             );
         }
@@ -994,6 +1136,8 @@ fn armor(
                 )
                 .java_rotate(x, y, z)
                 .bend(pose.emote.arm_bends[i], -1.)
+                .scaled(pose.emote.arm_scales[i])
+                .upper()
                 .inflate(inflation);
                 if i == 1 {
                     part = part.mirror();
@@ -1008,6 +1152,7 @@ fn armor(
                     Part::java(pose.leg_pivots[i], [-2., 0., -2.], [4., 12., 4.], [0, 16])
                         .java_rotate(x, y, z)
                         .bend(pose.emote.leg_bends[i], 1.)
+                        .scaled(pose.emote.leg_scales[i])
                         .inflate(inflation);
                 if i == 1 {
                     part = part.mirror();
@@ -1026,6 +1171,45 @@ pub fn portrait(
     pose: PortraitPose,
 ) -> Mesh {
     portrait_with_fire(inventory, look, pose, false, None)
+}
+
+/// The player alone, playing `emote`, for the emote wheel: standing at the origin a block to
+/// 16 model pixels, turned a little to one side, lit as GuiInventory's player is.
+pub fn emote_portrait(
+    look: Option<crate::player_appearance::Look>,
+    emote: crate::emote::Playing,
+    now: Instant,
+) -> Mesh {
+    let mut entities = Entities::default();
+    entities.update_local(
+        "Local",
+        crate::protocol::Pose {
+            feet: glam::DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+        },
+        false,
+        now,
+    );
+    let entity = entities.tracked.get_mut(&0).expect("the local player");
+    entity.emote = Some(emote);
+    let mut mesh = Mesh::default();
+    let mut b = Builder {
+        classic: false,
+        mesh: &mut mesh,
+        base: Vec3::ZERO,
+        rotation: Quat::from_rotation_x(0.12) * Quat::from_rotation_y(std::f32::consts::PI - 0.45),
+        scale: 1. / 16.,
+        stretch: Vec3::ONE,
+        material: player_material(look),
+        tint: [1.; 3],
+        angles: ModelAngles::default(),
+        root: None,
+        waist: None,
+    };
+    biped(&mut b, entity, [0.; 2], false, false, now);
+    gui_relight(&mut mesh);
+    mesh
 }
 
 /// GuiInventory's player: the player itself (`player`, walking, swinging, sneaking, riding,
@@ -1067,6 +1251,7 @@ pub fn portrait_with_fire(
             pitch: pose.pitch,
         },
         root: None,
+        waist: None,
     };
     biped(&mut b, entity, entity.swing_pair(now), false, false, now);
     held_equipment(&mut b, entity, now);
@@ -1142,6 +1327,7 @@ pub fn local_armor(
             tint: [brightness; 3],
             angles,
             root: None,
+            waist: None,
         };
         armor(&mut b, &inventory.slots[5..9], entity, now);
     }
@@ -1176,6 +1362,7 @@ pub(crate) fn cuboid_reference_mesh(case: &serde_json::Value) -> Mesh {
         tint: [1.; 3],
         angles: ModelAngles::default(),
         root: None,
+        waist: None,
     }
     .add(part);
     mesh

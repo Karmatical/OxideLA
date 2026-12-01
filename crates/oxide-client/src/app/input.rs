@@ -28,8 +28,7 @@ impl App {
         if self.item_browser_active() {
             self.item_press(0);
         } else if self.emote_wheel.open {
-            // A click picks from the wheel as letting go of its key does.
-            self.release_emote_wheel();
+            self.emote_wheel_button(true);
         } else if self.captured {
             self.attacking = true;
             if self.hand.left_click(self.target.is_none()) {
@@ -45,6 +44,9 @@ impl App {
     }
 
     pub(super) fn left_released(&mut self) {
+        if self.emote_wheel.open {
+            self.emote_wheel_button(false);
+        }
         self.attacking = false;
         self.gui.release_server_scroll();
         self.gui.release();
@@ -207,7 +209,7 @@ impl App {
         self.wheel -= f64::from(steps);
         if self.emote_wheel.open {
             if steps != 0 {
-                self.emote_wheel.scroll(steps, self.emotes.clips.len());
+                self.emote_wheel.scroll(steps, &self.emote_layout);
             }
             return;
         }

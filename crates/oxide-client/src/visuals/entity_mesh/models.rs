@@ -175,18 +175,21 @@ pub(super) fn biped(
     let modern = matches!(b.material, Material::Player { modern: true, .. });
     let slim = matches!(b.material, Material::Player { slim: true, .. });
     let pose = biped_pose(b.angles, entity, swing, zombie, now, b.classic);
-    b.root = pose.emote.root_matrix();
+    b.rig(&pose);
+    b.add(pose.head(Part::java(
+        pose.head_pivot(),
+        [-4., -8., -4.],
+        [8.; 3],
+        [0, 0],
+    )));
     b.add(
-        Part::java([0., pose.head_y, 0.], [-4., -8., -4.], [8.; 3], [0, 0]).java_rotate(
-            pose.head[0],
-            pose.head[1],
-            0.,
-        ),
-    );
-    b.add(
-        Part::java([0., pose.head_y, 0.], [-4., -8., -4.], [8.; 3], [32, 0])
-            .java_rotate(pose.head[0], pose.head[1], 0.)
-            .inflate(0.5),
+        pose.head(Part::java(
+            pose.head_pivot(),
+            [-4., -8., -4.],
+            [8.; 3],
+            [32, 0],
+        ))
+        .inflate(0.5),
     );
     let [x, y, z] = pose.body;
     b.add(
@@ -196,7 +199,8 @@ pub(super) fn biped(
             [8., 12., 4.],
             [16, 16],
         )
-        .java_rotate(x, y, z),
+        .java_rotate(x, y, z)
+        .waist(pose.emote.waist),
     );
     if modern {
         b.add(
@@ -207,6 +211,7 @@ pub(super) fn biped(
                 [16, 32],
             )
             .java_rotate(x, y, z)
+            .waist(pose.emote.waist)
             .inflate(0.25),
         );
     }
@@ -237,7 +242,9 @@ pub(super) fn biped(
             if modern && i == 1 { [32, 48] } else { [40, 16] },
         )
         .java_rotate(x, y, z)
-        .bend(pose.emote.arm_bends[i], -1.);
+        .bend(pose.emote.arm_bends[i], -1.)
+        .scaled(pose.emote.arm_scales[i])
+        .upper();
         if i == 1 && !modern {
             part = part.mirror();
         }
@@ -256,7 +263,8 @@ pub(super) fn biped(
             if modern && i == 1 { [16, 48] } else { [0, 16] },
         )
         .java_rotate(x, y, z)
-        .bend(pose.emote.leg_bends[i], 1.);
+        .bend(pose.emote.leg_bends[i], 1.)
+        .scaled(pose.emote.leg_scales[i]);
         if i == 1 && !modern {
             part = part.mirror();
         }

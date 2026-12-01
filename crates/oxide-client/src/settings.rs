@@ -451,6 +451,8 @@ pub struct Settings {
     pub disable_osm_cosmetics: bool,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
+    /// The emote wheel's slots in order, by clip id; an empty name is an empty slot.
+    pub emote_wheel: Vec<String>,
     pub bindings: Vec<KeyCode>,
 }
 pub const CHAT_BINDING: usize = 8;
@@ -559,6 +561,7 @@ impl Default for Settings {
             entity_shadows: true,
             render_scale: 100,
             texture_pack: String::new(),
+            emote_wheel: Vec::new(),
             bindings: CONTROLS.iter().map(|c| c.1).collect(),
         }
     }
@@ -1227,6 +1230,9 @@ impl Settings {
         if let Some(v) = values.get("texture_pack") {
             s.texture_pack = serde_json::from_str(v).unwrap_or_default();
         }
+        if let Some(v) = values.get("emote_wheel") {
+            s.emote_wheel = serde_json::from_str(v).unwrap_or_default();
+        }
         s.menu_logo = match values.get("menu_logo").map(String::as_str) {
             Some("classic") => MenuLogo::Classic,
             Some("oxide") => MenuLogo::Oxide,
@@ -1388,6 +1394,10 @@ impl Settings {
         values.insert(
             "texture_pack".into(),
             serde_json::to_string(&self.texture_pack)?,
+        );
+        values.insert(
+            "emote_wheel".into(),
+            serde_json::to_string(&self.emote_wheel)?,
         );
         values.insert("menu_logo".into(), self.menu_logo.key().into());
         values.insert(

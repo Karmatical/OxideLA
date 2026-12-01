@@ -1870,5 +1870,33 @@ fn emote_review_sheets() -> Result<()> {
         }
         sheet.save(dir.join(format!("{}.png", clip.id)))?;
     }
+    // The wheel as the game draws it, a moment after it opened, with the pointer on a slot.
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.sky_color = [0.35, 0.45, 0.6, 1.];
+    renderer.fog_color = [0.35, 0.45, 0.6, 1.];
+    let library = Library::built_in();
+    let mut layout = crate::emote_wheel::Layout::default();
+    layout.sync(&library);
+    let mut wheel = crate::emote_wheel::Wheel::default();
+    wheel.open(now);
+    wheel.moved(120., -120., 2.);
+    let (scale, gui) = crate::hud::gui_size(size);
+    let mut b = crate::hud::Builder {
+        mesh: Mesh::default(),
+        scale,
+        glyph_widths: &atlas.ui.glyph_widths,
+    };
+    wheel.build(
+        &mut b,
+        gui,
+        &layout,
+        &library,
+        None,
+        now + Duration::from_millis(600),
+    );
+    renderer.replace_ui(&b.mesh, true);
+    renderer.update_camera(&camera);
+    renderer.capture_image()?.save(dir.join("wheel.png"))?;
     Ok(())
 }

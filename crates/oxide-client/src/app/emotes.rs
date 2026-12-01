@@ -6,6 +6,11 @@ use super::*;
 /// How far the player may drift (settling on a slab, say) before a clip counts it as moving.
 const MOVED: f64 = 0.05;
 
+/// Where the player's own emote files are read from.
+pub(crate) fn emote_folder() -> PathBuf {
+    settings::root().join("emotes")
+}
+
 impl App {
     /// Whether the emote wheel's key holds the wheel open: in the game, with nothing over it.
     pub(super) fn emote_wheel_held(&self) -> bool {
@@ -17,15 +22,64 @@ impl App {
                 .contains(&self.gui.options.bindings[settings::EMOTE_BINDING])
     }
 
-    /// Letting go of the wheel's key (or clicking) plays the emote under the pointer.
+    /// Reads the emote folder again, so a clip edited or added while the game runs shows the
+    /// next time the wheel opens, and gives every clip a slot.
+    pub(super) fn reload_emotes(&mut self) {
+        self.emotes = emote::Library::load(&emote_folder());
+        for problem in &self.emotes.problems {
+            eprintln!("Emote skipped: {problem}");
+        }
+        let before = self.emote_layout.clone();
+        self.emote_layout.sync(&self.emotes);
+        if self.emote_layout != before {
+            self.save_emote_layout();
+        }
+    }
+
+    fn save_emote_layout(&mut self) {
+        self.gui.options.emote_wheel = self.emote_layout.saved();
+        self.persist_options();
+    }
+
+    /// Letting go of the wheel's key plays the emote under the pointer, unless a slot is being
+    /// dragged: then it is put back.
     pub(super) fn release_emote_wheel(&mut self) {
         if !self.emote_wheel.open {
             return;
         }
+        let dragging = self.emote_wheel.dragging();
+        let clip = self
+            .emote_wheel
+            .selected(&self.emote_layout)
+            .and_then(|id| self.emotes.find(id))
+            .cloned();
         self.emote_wheel.close();
-        if let Some(index) = self.emote_wheel.selected(self.emotes.clips.len()) {
-            let clip = self.emotes.clips[index].clone();
+        if let Some(clip) = clip.filter(|_| !dragging) {
             self.play_emote(clip);
+        }
+    }
+
+    /// The mouse button over the open wheel: down picks a slot up, up plays it where it was or
+    /// drops it on another.
+    pub(super) fn emote_wheel_button(&mut self, pressed: bool) {
+        if pressed {
+            self.emote_wheel.press(&self.emote_layout);
+            return;
+        }
+        match self.emote_wheel.release(&mut self.emote_layout) {
+            emote_wheel::Released::Play(slot) => {
+                let clip = self
+                    .emote_layout
+                    .get(slot)
+                    .and_then(|id| self.emotes.find(id))
+                    .cloned();
+                self.emote_wheel.close();
+                if let Some(clip) = clip {
+                    self.play_emote(clip);
+                }
+            }
+            emote_wheel::Released::Moved => self.save_emote_layout(),
+            emote_wheel::Released::Nothing => {}
         }
     }
 
@@ -57,12 +111,16 @@ impl App {
     pub(super) fn update_emote(&mut self, now: Instant) {
         let held = self.emote_wheel_held();
         if held && !self.emote_wheel.open {
-            self.emote_wheel.open();
+            self.reload_emotes();
+            self.emote_wheel.open(now);
         } else if !held && self.emote_wheel.open {
             // A screen opened or the window lost the mouse: the wheel shuts and plays nothing.
             self.emote_wheel.close();
         }
-        let interrupted = self.sneaking() || (self.captured && (self.attacking || self.using_item));
+        // A screen over the game ends the emote too: the inventory draws the player itself.
+        let interrupted = self.sneaking()
+            || self.gui.screen != gui::Screen::Game
+            || (self.captured && (self.attacking || self.using_item));
         let moved = self.player.feet.distance_squared(self.emote_anchor) > MOVED * MOVED;
         let playing = self
             .local_entities
@@ -100,13 +158,14 @@ impl App {
             scale,
             glyph_widths: &self.atlas.ui.glyph_widths,
         };
-        let names: Vec<&str> = self
-            .emotes
-            .clips
-            .iter()
-            .map(|clip| clip.name.as_str())
-            .collect();
-        self.emote_wheel.build(&mut b, gui, &names);
+        self.emote_wheel.build(
+            &mut b,
+            gui,
+            &self.emote_layout,
+            &self.emotes,
+            self.hud.look,
+            Instant::now(),
+        );
         Some(b.mesh)
     }
 }

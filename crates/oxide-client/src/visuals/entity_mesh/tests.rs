@@ -784,33 +784,53 @@ fn mob_models_are_finite() {
 fn bent_limb_folds_at_its_middle_and_stays_joined() {
     use glam::Vec3;
     let joint = Vec3::new(0., 6., 0.);
-    let axis = super::hinge(0.);
     let quarter = std::f32::consts::FRAC_PI_2;
+    let knee = |bend: [f32; 3]| super::Bend {
+        turn: super::bend_turn(bend, 1.).unwrap(),
+        upper: false,
+    };
     let near = |a: Vec3, b: Vec3| (a - b).length() < 1e-4;
+    let fold = knee([quarter, 0., 0.]);
     // Above the knee nothing moves; the foot swings back (+Z) to the knee's height.
     assert_eq!(
-        super::bend_point(Vec3::new(2., 0., -2.), joint, axis, quarter),
+        super::bend_point(Vec3::new(2., 0., -2.), joint, fold),
         Vec3::new(2., 0., -2.)
     );
     assert!(near(
-        super::bend_point(Vec3::new(0., 12., 0.), joint, axis, quarter),
+        super::bend_point(Vec3::new(0., 12., 0.), joint, fold),
         Vec3::new(0., 6., 6.)
     ));
     // The ring between the halves lies on both halves' walls: the thigh's back (z = 2) and,
     // a quarter turn on, the shin's (y = 4).
     assert!(near(
-        super::bend_point(Vec3::new(2., 6., 2.), joint, axis, quarter),
+        super::bend_point(Vec3::new(2., 6., 2.), joint, fold),
         Vec3::new(2., 4., 2.)
     ));
     // The hinge turned a quarter about the limb folds it sideways instead.
     assert!(near(
-        super::bend_point(
-            Vec3::new(0., 12., 0.),
-            joint,
-            super::hinge(quarter),
-            quarter
-        ),
+        super::bend_point(Vec3::new(0., 12., 0.), joint, knee([quarter, quarter, 0.])),
         Vec3::new(6., 6., 0.)
+    ));
+    // A twist turns the foot about the shin and the ring half as far, with no fold.
+    let twist = knee([0., 0., quarter]);
+    assert!(near(
+        super::bend_point(Vec3::new(2., 12., 0.), joint, twist),
+        Vec3::new(0., 12., -2.)
+    ));
+    let ring = super::bend_point(Vec3::new(2., 6., 0.), joint, twist);
+    assert!(near(ring, Vec3::new(2_f32.sqrt(), 6., -(2_f32.sqrt()))));
+    // At the waist it is the upper half that moves: a bow carries the neck forward (-Z).
+    let waist = super::Bend {
+        turn: super::bend_turn([quarter, 0., 0.], 1.).unwrap(),
+        upper: true,
+    };
+    assert_eq!(
+        super::bend_point(Vec3::new(1., 12., 1.), joint, waist),
+        Vec3::new(1., 12., 1.)
+    );
+    assert!(near(
+        super::bend_point(Vec3::new(0., 0., 0.), joint, waist),
+        Vec3::new(0., 6., -6.)
     ));
 }
 
@@ -868,4 +888,105 @@ fn emote_poses_the_player_and_leaves_it_alone_before_it_fades_in() {
     };
     let dropped = top(&plain) - top(&posed);
     assert!((dropped - 6. * 0.9375 / 16.).abs() < 1e-4, "{dropped}");
+}
+
+/// A player playing `clip`, built a second in, when the clip has faded in.
+fn emoting(clip: &str) -> crate::mesh::Mesh {
+    use crate::{
+        emote::{Clip, Playing},
+        entities::{Entities, Kind, Update},
+    };
+    let now = std::time::Instant::now();
+    let mut entities = Entities::default();
+    entities
+        .apply(
+            Update::Spawn {
+                id: 1,
+                kind: Kind::Player("Emoter".into()),
+                position: glam::DVec3::ZERO,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )
+        .unwrap();
+    if !clip.is_empty() {
+        let clip = Clip::parse("test", clip).unwrap();
+        entities.tracked.get_mut(&1).unwrap().emote =
+            Some(Playing::new(std::sync::Arc::new(clip), now));
+    }
+    super::build(&entities, now + std::time::Duration::from_secs(1), 0.)
+}
+
+#[test]
+fn waist_bend_carries_the_head_and_arms() {
+    use glam::Vec3;
+    let bounds = |mesh: &crate::mesh::Mesh| {
+        mesh.vertices.iter().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(min, max), v| {
+                let p = Vec3::from_array(v.position);
+                (min.min(p), max.max(p))
+            },
+        )
+    };
+    let plain = emoting("");
+    let (plain_min, plain_max) = bounds(&plain);
+    let bowed = emoting(
+        r#"{"format": 1, "length": 60, "fade_in": 2, "bones": {
+            "torso": {"bend": [{"t": 0, "v": 90}]}
+        }}"#,
+    );
+    let (min, max) = bounds(&bowed);
+    // Bowed a quarter turn, the head is level with the waist and far out in front, while the
+    // legs have not moved: the model is lower, deeper front to back, and stands where it did.
+    let pixel = 0.9375 / 16.;
+    assert!(
+        (plain_max.y - max.y) > 8. * pixel,
+        "the head must come down"
+    );
+    assert!((min.y - plain_min.y).abs() < 1e-4, "the feet must stay");
+    let reach = (max - min).z - (plain_max - plain_min).z;
+    assert!(
+        reach > 10. * pixel,
+        "the head and arms must lean out: {reach}"
+    );
+    // The four sides of the torso are cut in two; nothing else gains a face.
+    assert_eq!(bowed.vertices.len(), plain.vertices.len() + 4 * 4);
+}
+
+#[test]
+fn scale_grows_a_bone_about_its_pivot_and_the_root_from_the_feet() {
+    let top = |mesh: &crate::mesh::Mesh| {
+        mesh.vertices
+            .iter()
+            .map(|v| v.position[1])
+            .fold(f32::MIN, f32::max)
+    };
+    let bottom = |mesh: &crate::mesh::Mesh| {
+        mesh.vertices
+            .iter()
+            .map(|v| v.position[1])
+            .fold(f32::MAX, f32::min)
+    };
+    let plain = emoting("");
+    let pixel = 0.9375 / 16.;
+    // The box of the head is eight pixels above its pivot at the neck: doubled, eight more
+    // (and the hat layer around it, half a pixel thick, a half more).
+    let head = emoting(
+        r#"{"format": 1, "length": 60, "fade_in": 2, "bones": {
+            "head": {"scale": [{"t": 0, "v": 2}]}
+        }}"#,
+    );
+    assert!((top(&head) - top(&plain) - 8.5 * pixel).abs() < 1e-4);
+    assert!((bottom(&head) - bottom(&plain)).abs() < 1e-4);
+    // The whole model grows from its feet.
+    let giant = emoting(
+        r#"{"format": 1, "length": 60, "fade_in": 2, "bones": {
+            "root": {"scale": [{"t": 0, "v": 2}]}
+        }}"#,
+    );
+    assert!((top(&giant) - 2. * top(&plain)).abs() < 1e-3);
+    assert!((bottom(&giant) - bottom(&plain)).abs() < 1e-4);
 }

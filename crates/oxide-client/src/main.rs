@@ -233,6 +233,7 @@ fn main() -> Result<()> {
     let mut appearances =
         player_appearance::Appearances::new(&atlas.skins[assets::Skin::Player as usize])?;
     appearances.set_osm_disabled(saved.disable_osm_cosmetics);
+    let emote_layout = emote_wheel::Layout::from_saved(&saved.emote_wheel);
     let mut remote = options
         .server
         .as_deref()
@@ -504,7 +505,9 @@ fn main() -> Result<()> {
         appearances,
         local_entities: entities::Entities::default(),
         perspective: camera::Perspective::FirstPerson,
-        emotes: emote::Library::load(&settings::root().join("emotes")),
+        // The wheel reads the folder and gives its clips their slots each time it opens.
+        emotes: emote::Library::built_in(),
+        emote_layout,
         emote_wheel: Default::default(),
         emote_view: None,
         emote_anchor: glam::DVec3::ZERO,
@@ -645,6 +648,8 @@ struct App {
     perspective: camera::Perspective,
     /// The emotes the wheel offers.
     emotes: emote::Library,
+    /// Which emote sits in which of the wheel's slots.
+    emote_layout: emote_wheel::Layout,
     emote_wheel: emote_wheel::Wheel,
     /// The view to return to when the emote that turned the camera ends.
     emote_view: Option<camera::Perspective>,
