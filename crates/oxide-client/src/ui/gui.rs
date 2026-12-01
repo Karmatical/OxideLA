@@ -101,6 +101,18 @@ impl Screen {
         )
     }
 }
+/// ScreenShotHelper's chat line, ahead of the file name.
+pub const SCREENSHOT_SAVED: &str = "Saved screenshot as ";
+/// What a screenshot's file name links to in `chat_link_hits`; never a web address.
+const SCREENSHOT_LINK: &str = "screenshots:";
+/// What a click in chat landed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatLink {
+    /// A website, now waiting in `pending_link`.
+    Web,
+    /// A saved screenshot's name: the screenshots folder.
+    Screenshots,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     OpenChatLink,
@@ -222,6 +234,9 @@ pub struct Gui {
     #[cfg(debug_assertions)]
     pub debug_shaders: crate::debug_shaders::Menu,
     pub pending_link: Option<String>,
+    /// File names of the screenshots chat has announced: only these lines link to the folder,
+    /// so a server's look-alike message stays plain text.
+    pub screenshots: Vec<String>,
     chat_link_hits: std::cell::RefCell<Vec<([f32; 4], String)>>,
     chat_max_scroll: std::cell::Cell<usize>,
     splash: String,
@@ -398,6 +413,7 @@ impl Gui {
             #[cfg(debug_assertions)]
             debug_shaders: Default::default(),
             pending_link: None,
+            screenshots: Vec::new(),
             chat_link_hits: Default::default(),
             chat_max_scroll: Default::default(),
             splash: menu_splash(),

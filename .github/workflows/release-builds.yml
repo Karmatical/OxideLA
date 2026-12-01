@@ -2,11 +2,6 @@ name: Build release packages
 
 on:
   workflow_dispatch:
-    inputs:
-      resources_url:
-        description: HTTPS URL for the audited resources.zip (otherwise uses OXIDE_RESOURCE_URL repository variable)
-        required: false
-        type: string
   push:
     branches: ['release/*']
 
@@ -37,7 +32,6 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       MACOSX_DEPLOYMENT_TARGET: '12.0'
-      OXIDE_RESOURCE_URL: ${{ inputs.resources_url || vars.OXIDE_RESOURCE_URL }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -56,16 +50,8 @@ jobs:
         run: cargo test --locked --workspace --all-targets
       - name: Test release packaging
         run: python scripts/test-release-packaging.py
-      - name: Fetch and verify shared audio resources
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python scripts/fetch-release-resources.py
       - name: Build and verify native archive
         run: python scripts/package-release.py --target ${{ matrix.target }} --output-dir .local/ci-release
-      - name: Verify bundled audio discovery and decode every clip
-        env:
-          OXIDE_RELEASE_ROOT: ${{ github.workspace }}/.local/ci-release/stage
-        run: cargo test --locked -p oxide-client bundled_audio_loads_standalone -- --ignored
       - name: Upload binary release attachments only
         uses: actions/upload-artifact@v4
         with:

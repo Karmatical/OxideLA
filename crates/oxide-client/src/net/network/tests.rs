@@ -1075,6 +1075,7 @@ fn packet_session() -> Result<PacketSession> {
         version: protocol::Version::Beta173,
         address: String::new(),
         username: String::new(),
+        hydra: crate::hydra::HydraChannel::default(),
     };
     Ok((Session::from_connection(connection), packets, sent, peer))
 }
@@ -3437,5 +3438,106 @@ fn alpha_server_roundtrip() -> Result<()> {
     println!(
         "{version} VERIFIED: detection, /give, placing, digging, wear, chest storage, inventory kept across rejoin"
     );
+    Ok(())
+}
+
+#[test]
+fn hydra_channel_rejects_bad_offers() {
+    let channel = crate::hydra::HydraChannel::default();
+    assert!(channel.establish("127.0.0.1", 25570, 2).is_err(), "version");
+    assert!(channel.establish("127.0.0.1", 0, 1).is_err(), "port 0");
+    assert!(
+        channel.establish("127.0.0.1", 70_000, 1).is_err(),
+        "port range"
+    );
+    assert!(channel.establish("", 25570, 1).is_err(), "empty host");
+    channel.close();
+    assert!(channel.establish("127.0.0.1", 25570, 1).is_err(), "closed");
+    assert!(channel.multiplexer().is_none());
+}
+
+/// A Hydra server sees the login's dimension marker, offers the channel before its own
+/// Packet1Login, and the client connects to its TCPModem listener; a second offer is ignored.
+#[test]
+fn hydra_server_offer_opens_tcpmodem_channel() -> Result<()> {
+    use crate::wire::ReadJavaExt;
+    let game = TcpListener::bind("127.0.0.1:0")?;
+    let channel = TcpListener::bind("127.0.0.1:0")?;
+    let game_address = game.local_addr()?;
+    let channel_port = i32::from(channel.local_addr()?.port());
+    let server = thread::spawn(move || -> Result<Vec<u8>> {
+        let (mut peer, _) = game.accept()?;
+        peer.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut read = std::io::BufReader::new(peer.try_clone()?);
+        ensure!(read.read_java_byte()? == 2, "client handshake");
+        read.read_java_string16(16)?;
+        let mut bytes = vec![2];
+        bytes.write_java_string16("-")?;
+        peer.write_all(&bytes)?;
+        ensure!(read.read_java_byte()? == 1, "client login");
+        ensure!(read.read_java_int()? == 14, "protocol 14");
+        read.read_java_string16(16)?;
+        read.read_java_long()?;
+        let dimension = read.read_java_byte()?;
+        ensure!(
+            dimension == protocol::HYDRA_LOGIN_DIMENSION,
+            "marker {dimension}"
+        );
+        let mut bytes = protocol::establish_channel("127.0.0.1", channel_port, 1)?;
+        bytes.extend(protocol::establish_channel("127.0.0.1", channel_port, 1)?);
+        bytes.push(1); // login: entity id, unused string, seed, dimension
+        bytes.extend(1_i32.to_be_bytes());
+        bytes.write_java_string16("")?;
+        bytes.extend(173_i64.to_be_bytes());
+        bytes.push(0);
+        peer.write_all(&bytes)?;
+        let (socket, _) = channel.accept()?;
+        let mux = tcpmodem::Multiplexer::new(socket)?;
+        let mut stream = mux.create_stream()?;
+        stream.write_all(b"hello from hydra")?;
+        stream.shutdown_output();
+        let mut reply = Vec::new();
+        stream.read_to_end(&mut reply)?;
+        // Only one channel: a second connection attempt would show up here.
+        channel.set_nonblocking(true)?;
+        ensure!(channel.accept().is_err(), "second offer was used");
+        // The client closes the channel when the game connection goes away.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while mux.is_open() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        ensure!(!mux.is_open(), "channel outlived the game connection");
+        Ok(reply)
+    });
+    let connection = Connection::connect(
+        &game_address.to_string(),
+        "Hydra_Test",
+        protocol::Version::Beta173,
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mux = loop {
+        if let Some(mux) = connection.hydra_channel() {
+            break mux;
+        }
+        ensure!(Instant::now() < deadline, "Hydra channel never opened");
+        thread::sleep(Duration::from_millis(10));
+    };
+    let mut stream = mux.accept_stream()?;
+    let mut greeting = Vec::new();
+    stream.read_to_end(&mut greeting)?;
+    assert_eq!(greeting, b"hello from hydra");
+    stream.write_all(b"hello from oxide")?;
+    stream.close();
+    stream.flush()?;
+    assert!(
+        matches!(
+            connection.events.recv_timeout(Duration::from_secs(5))?,
+            Packet::Login { .. }
+        ),
+        "the game login still arrives after the offer"
+    );
+    drop((stream, mux));
+    drop(connection);
+    assert_eq!(server.join().unwrap()?, b"hello from oxide");
     Ok(())
 }

@@ -153,3 +153,32 @@ fn setup_fills_grid_not_armour() {
     assert_eq!(planks, 6);
     assert!(window.slots[9..].iter().flatten().any(|s| s.id == 4));
 }
+
+#[test]
+fn recipe_backgrounds_sit_on_dark_backdrop() {
+    // Packs such as Legacypack leave their slots transparent: the panel's light grey must not
+    // show through them.
+    let widths = [6; 256];
+    let mut b = Builder {
+        mesh: crate::mesh::Mesh::default(),
+        scale: 1.,
+        glyph_widths: &widths,
+    };
+    let viewer = RecipeViewer::open(Some(stack(58, 0)), true, None, &config()).unwrap();
+    viewer.build(&mut b, 427, 240, [-100; 2], &[], &mut None);
+    let quads: Vec<_> = b.mesh.vertices.chunks(4).collect();
+    let mut backgrounds = 0;
+    for (i, quad) in quads.iter().enumerate() {
+        if quad[0].mode != 28. {
+            continue;
+        }
+        backgrounds += 1;
+        let under = quads[i - 1];
+        assert_eq!(under[0].mode, 8.);
+        assert_eq!(under[0].tint, RECIPE_BACKDROP);
+        for (a, b) in under.iter().zip(quad.iter()) {
+            assert_eq!(a.position, b.position);
+        }
+    }
+    assert_eq!(backgrounds, viewer.per_page());
+}

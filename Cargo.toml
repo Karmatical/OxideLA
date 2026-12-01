@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/oxide-client"]
+members = ["crates/oxide-client", "crates/tcpmodem"]
 exclude = ["upstream/mc173", "upstream/horizon", "upstream/RetroMCP-Java", "vendor/wgpu-hal"]
 resolver = "2"
 

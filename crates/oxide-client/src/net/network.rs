@@ -40,6 +40,9 @@ pub struct Connection {
     socket: TcpStream,
     #[cfg(not(target_arch = "wasm32"))]
     threads: Vec<thread::JoinHandle<()>>,
+    /// The Hydra Protocol side channel, once the server offers one.
+    #[cfg(not(target_arch = "wasm32"))]
+    hydra: crate::hydra::HydraChannel,
     /// The browser's WebSocket to a bridge in place of the TCP socket and its threads.
     #[cfg(target_arch = "wasm32")]
     socket: websocket::Socket,
@@ -108,6 +111,7 @@ impl Connection {
             stop: stop.clone(),
             socket,
             threads: Vec::new(),
+            hydra: crate::hydra::HydraChannel::default(),
         };
         connection
             .threads
@@ -143,6 +147,7 @@ impl Connection {
         })?;
         let reader_stop = stop.clone();
         let reader_commands = connection.outgoing.clone();
+        let reader_hydra = connection.hydra.clone();
         let username = username.to_owned();
         connection.threads.push(thread::Builder::new().name("beta-reader".into()).spawn(move || {
             let mut socket=BufReader::new(reader_socket);
@@ -193,6 +198,18 @@ impl Connection {
                             send_until_stopped(&events_sender, Packet::Position(pose), &reader_stop)?;
                         },
                         Packet::Ignored=>{},
+                        // A Hydra server answers our login's dimension marker, possibly before
+                        // its own Packet1Login. A bad offer never costs the game connection.
+                        Packet::EstablishChannel{host,port,protocol_version}=>{
+                            let offer=if login_sent {
+                                reader_hydra.establish(&host,port,protocol_version)
+                            } else {
+                                Err(anyhow::anyhow!("offered before our login"))
+                            };
+                            if let Err(error)=offer {
+                                eprintln!("Ignoring Hydra channel offer: {error:#}");
+                            }
+                        },
                         // NetLoginHandler: a newer server turns Alpha away; Beta 1.1_02 is next.
                         Packet::Disconnect(reason) if version==protocol::Version::Alpha126 && !logged_in && reason==protocol::alpha::OUTDATED => {
                             reader_stop.store(true,Ordering::Relaxed);
@@ -238,6 +255,15 @@ impl Connection {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+impl Connection {
+    /// The Hydra Protocol side channel, once the server offered it and it is connected.
+    #[cfg_attr(not(test), allow(dead_code))] // the entry point for features built on the channel
+    pub fn hydra_channel(&self) -> Option<Arc<tcpmodem::Multiplexer>> {
+        self.hydra.multiplexer()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for Connection {
     fn drop(&mut self) {
         // WorldClient.sendQuittingDisconnectingPacket: leaving says so, and the writer gets
@@ -256,6 +282,7 @@ impl Drop for Connection {
             }
         }
         self.stop.store(true, Ordering::Relaxed);
+        self.hydra.close();
         let _ = self.socket.shutdown(Shutdown::Both);
         let _ = self.outgoing.try_send(Vec::new());
         for handle in self.threads.drain(..) {

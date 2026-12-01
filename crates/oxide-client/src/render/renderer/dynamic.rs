@@ -393,6 +393,7 @@ impl Renderer {
             .advance(dt, feet, yaw, spawn, time, dimension)
         {
             let tile_size = self.ui_texture.width() / 16;
+            let frame_size = self.instruments.tile_size();
             for (tile, bytes) in frames {
                 if self
                     .pack_animations
@@ -401,13 +402,18 @@ impl Renderer {
                 {
                     continue;
                 }
-                let pixels = image::RgbaImage::from_raw(16, 16, bytes).expect("instrument frame");
-                let pixels = image::imageops::resize(
-                    &pixels,
-                    tile_size,
-                    tile_size,
-                    image::imageops::FilterType::Nearest,
-                );
+                let pixels = image::RgbaImage::from_raw(frame_size, frame_size, bytes)
+                    .expect("instrument frame");
+                let pixels = if frame_size == tile_size {
+                    pixels
+                } else {
+                    image::imageops::resize(
+                        &pixels,
+                        tile_size,
+                        tile_size,
+                        image::imageops::FilterType::Nearest,
+                    )
+                };
                 self.queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &self.ui_texture,

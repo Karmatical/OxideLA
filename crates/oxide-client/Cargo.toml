@@ -36,6 +36,8 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 # SHA-256 of the downloaded default textures; already built for rustls.
 ring = "0.17"
 arboard = { version = "3.7.0", default-features = false }
+# Hydra Protocol side channel: TCP multiplexing, wire-compatible with the Java TCPModem.
+tcpmodem = { path = "../tcpmodem" }
 
 # Controllers (src/app/gamepad.rs).
 [target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]

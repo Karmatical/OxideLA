@@ -87,11 +87,11 @@ impl LocalWorld {
                         chunk
                     });
                 self.generator.provided(key.0, key.1);
-                light_queue::generated(self, key, &chunk);
                 self.terrain.chunks.insert(key, chunk);
                 self.modified.insert(key);
             }
         }
+        light_queue::added(self, key);
         self.changed.insert(key);
         let generator = self.generator.clone();
         decoration::decorate_around(self, &generator, key);

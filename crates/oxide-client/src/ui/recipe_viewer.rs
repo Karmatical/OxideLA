@@ -8,6 +8,11 @@ const PLUS: i32 = 12;
 /// The panel and the chosen tab's grey, and an unchosen tab's.
 const PANEL_GREY: [f32; 3] = [198. / 255.; 3];
 const TAB_GREY: [f32; 3] = [139. / 255.; 3];
+/// Under each recipe background. In a container screen, crafting.png and furnace.png sit on
+/// the world as drawWorldBackground dims it, and packs such as Legacypack leave their slots
+/// transparent to show it. Over the light panel those slots would wash out, so they get
+/// about the dimmed world's grey instead. Opaque backgrounds cover it entirely.
+const RECIPE_BACKDROP: [f32; 3] = [32. / 255.; 3];
 
 fn stack(id: u16, damage: u16) -> ItemStack {
     ItemStack {
@@ -713,16 +718,14 @@ impl RecipeViewer {
         let [width, height, ..] = kind.size();
         let positions = self.recipe_positions();
         for (recipe, &[px, py]) in positions.iter().enumerate() {
-            b.sprite(
-                [
-                    (x + px) as f32,
-                    (top + py) as f32,
-                    width as f32,
-                    height as f32,
-                ],
-                [u, v, width as f32, height as f32],
-                mode,
-            );
+            let rect = [
+                (x + px) as f32,
+                (top + py) as f32,
+                width as f32,
+                height as f32,
+            ];
+            b.solid(rect, RECIPE_BACKDROP);
+            b.sprite(rect, [u, v, width as f32, height as f32], mode);
             for (cell, [sx, sy]) in kind.slots().iter().enumerate() {
                 if let Some(stack) = self.page[recipe][cell] {
                     let (ix, iy) = ((x + px + sx) as f32, (y + py + sy) as f32);

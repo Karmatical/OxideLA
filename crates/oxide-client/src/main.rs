@@ -224,6 +224,7 @@ fn main() -> Result<()> {
         );
     }
     mesh::set_opaque_tiles(atlas.opaque_tiles());
+    mesh::set_item_grass_tint(&atlas.colors);
     println!(
         "Textures: {} ({}x{})",
         atlas.source,

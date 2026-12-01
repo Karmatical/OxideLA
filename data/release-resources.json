@@ -1,7 +1,0 @@
-{
-  "archive": "resources.zip",
-  "sha256": "b85bf45ebf771ed79165eac1d07bc69ae3c5bad4fc70c16425796505fb592ca1",
-  "audio_files": 224,
-  "audio_bytes": 26212972,
-  "description": "Previously audited local legacy resource archive; bundle supported sound, music and record Oggs only. The archive stays outside Git."
-}

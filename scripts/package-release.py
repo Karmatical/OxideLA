@@ -4,7 +4,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import shutil
 import subprocess
 import tarfile
@@ -34,47 +34,9 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def stage_audio(source, stage, expected):
-    if sha256(source) != expected["sha256"]:
-        raise ValueError("Resource archive does not match data/release-resources.json")
-    files = {}
-    with zipfile.ZipFile(source) as archive:
-        entries = archive.infolist()
-        if len(entries) > 20000 or sum(e.file_size for e in entries) > 512 * 1024 * 1024:
-            raise ValueError("Resource archive exceeds packaging limits")
-        for entry in entries:
-            if entry.is_dir():
-                continue
-            path = PurePosixPath(entry.filename)
-            if path.is_absolute() or ".." in path.parts or "\\" in entry.filename or ":" in entry.filename:
-                raise ValueError("Unsafe resource archive path")
-            if (entry.external_attr >> 16) & 0o170000 == 0o120000:
-                raise ValueError("Resource archive links are not supported")
-            if len(path.parts) < 3 or path.parts[0] != "resources":
-                raise ValueError("Expected a resources/ archive root")
-            if path.suffix.lower() not in {".ogg", ".wav"}:
-                continue
-            if path.parts[1] not in {"newsound", "sound", "music", "newmusic", "streaming"}:
-                raise ValueError("Unexpected audio resource category")
-            name = "audio/" + path.as_posix()
-            if name in files:
-                raise ValueError("Duplicate resource entry")
-            data = archive.read(entry)
-            if not data.startswith(b"OggS" if path.suffix.lower() == ".ogg" else b"RIFF"):
-                raise ValueError("Resource is not a supported audio file")
-            destination = stage / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(data)
-            files[name] = destination
-    if len(files) != expected["audio_files"] or sum(p.stat().st_size for p in files.values()) != expected["audio_bytes"]:
-        raise ValueError("Bundled audio does not match the audited resource inventory")
-    return files
-
-
-def create_archive(binary, readme, destination, resources=None):
-    """Explicit binary, README and audited resource allowlist; preserve Unix execute modes."""
+def create_archive(binary, readme, destination):
+    """Explicit binary and README allowlist; preserve Unix execute modes."""
     entries = [(binary.name, binary, 0o755), ("README.txt", readme, 0o644)]
-    entries.extend((name, path, 0o644) for name, path in sorted((resources or {}).items()))
     if destination.name.endswith(".zip"):
         with zipfile.ZipFile(destination, "x", compression=zipfile.ZIP_DEFLATED) as archive:
             for name, path, _ in entries:
@@ -89,9 +51,9 @@ def create_archive(binary, readme, destination, resources=None):
                     archive.addfile(info, stream)
 
 
-def verify_archive(path, binary_name, expected_hash, resources=None):
-    hashes = {binary_name: expected_hash, **(resources or {})}
-    expected = sorted([binary_name, "README.txt", *(resources or {})])
+def verify_archive(path, binary_name, expected_hash):
+    hashes = {binary_name: expected_hash}
+    expected = sorted([binary_name, "README.txt"])
     if path.name.endswith(".zip"):
         with zipfile.ZipFile(path) as archive:
             if sorted(archive.namelist()) != expected:
@@ -134,12 +96,11 @@ Manual Linux data: $XDG_DATA_HOME/oxide-client or ~/.local/share/oxide-client
 Existing HydraClient/hydra-client data folders and HYDRA_HOME are still used.
 Do not move old saves automatically: back them up before migrating installations.
 
-The Oxide logo is embedded. The default textures are downloaded into the data
-folder on first launch (assets/textures.zip); with no internet connection or with
---offline, add a texture pack instead. Sounds, music and records are bundled
-in audio/resources beside the executable and load automatically. Leave the
-launcher's sound path empty to use this bundle; a custom path overrides it.
-RESOURCE_MANIFEST.json records the bundled file hashes. Extract the entire archive.
+The Oxide logo is embedded. On first launch the default textures
+(assets/textures.zip) and the sounds, music and records (audio/resources) are
+downloaded into the data folder. With no internet connection or with --offline,
+add a texture pack or choose the built-in Legacypack; a custom sound path set in
+the launcher is used instead of the sound download.
 Not affiliated with Mojang or Microsoft.
 """
 
@@ -148,14 +109,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=TARGETS)
     parser.add_argument("--output-dir", type=Path)
-    parser.add_argument("--resources", type=Path, default=Path(os.environ.get("OXIDE_RESOURCE_ARCHIVE", ROOT / ".local/release-inputs/resources.zip")))
     parser.add_argument("--skip-build", action="store_true", help="Package an existing native release build")
     args = parser.parse_args()
-    if not args.resources.is_file():
-        parser.error("Audio resources are required; supply --resources resources.zip or OXIDE_RESOURCE_ARCHIVE")
-    resource_spec = json.loads((ROOT / "data/release-resources.json").read_text(encoding="utf-8"))
-    if sha256(args.resources) != resource_spec["sha256"]:
-        parser.error("Resources do not match the audited release resource archive")
     host = next(line.removeprefix("host: ") for line in output("rustc", "-vV").splitlines() if line.startswith("host: "))
     target = args.target or host
     if target not in TARGETS or host != target:
@@ -194,22 +149,11 @@ def main():
             run("codesign", "--verify", "--strict", str(binary))
         readme = stage / "README.txt"
         readme.write_text(release_readme(version, platform), encoding="utf-8")
-        resources = stage_audio(args.resources, stage, resource_spec)
-        resource_hashes = {name: sha256(path) for name, path in resources.items()}
-        resource_manifest = {
-            "sourceArchiveSha256": resource_spec["sha256"],
-            "audioFiles": resource_hashes,
-            "embeddedOxideLogoSha256": sha256(ROOT / "assets/oxide-logo.png"),
-        }
-        manifest = stage / "RESOURCE_MANIFEST.json"
-        manifest.write_text(json.dumps(resource_manifest, indent=2, sort_keys=True), encoding="utf-8")
-        resources[manifest.name] = manifest
-        resource_hashes[manifest.name] = sha256(manifest)
         extension = ".zip" if platform.startswith("windows") else ".tar.gz"
         archive = public / f"Oxide-v{version}-{platform}{extension}"
-        create_archive(binary, readme, archive, resources)
+        create_archive(binary, readme, archive)
         binary_hash = sha256(binary)
-        verify_archive(archive, name, binary_hash, resource_hashes)
+        verify_archive(archive, name, binary_hash)
         # Smoke-test the packaged executable from a directory outside the checkout.
         smoke_env = dict(os.environ, OXIDE_HOME=str(work / "smoke-data"))
         run(str(binary), "--version", cwd=stage, env=smoke_env)
@@ -230,7 +174,7 @@ def main():
             "sourceStatus": output("git", "status", "--porcelain").splitlines(),
             "rustc": output("rustc", "-vV"), "cargoLockSha256": sha256(ROOT / "Cargo.lock"),
             "executableSha256": binary_hash, "archive": archive.name, "archiveSha256": archive_hash,
-            "resourceArchiveSha256": resource_spec["sha256"], "audioFiles": len(resource_manifest["audioFiles"]),
+            "embeddedOxideLogoSha256": sha256(ROOT / "assets/oxide-logo.png"),
         }
         (work / "build-provenance.private.json").write_text(json.dumps(provenance, indent=2), encoding="utf-8")
         # Include untracked source inputs too; git diff alone misses new artwork and workflows.

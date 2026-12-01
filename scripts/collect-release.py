@@ -3,8 +3,7 @@
 import argparse
 import hashlib
 import importlib.util
-import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import shutil
 import tarfile
 import tomllib
@@ -15,38 +14,20 @@ packaging = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(packaging)
 
 
-def verify_resources(path, platform, expected):
+def verify_package(path, platform):
     binary = "oxide-client.exe" if platform.startswith("windows") else "oxide-client"
-    with (zipfile.ZipFile(path) if platform.startswith("windows") else tarfile.open(path)) as archive:
-        def read(name):
-            return archive.read(name) if isinstance(archive, zipfile.ZipFile) else archive.extractfile(name).read()
-
-        try:
-            manifest_bytes = read("RESOURCE_MANIFEST.json")
-            manifest = json.loads(manifest_bytes)
-            audio = manifest["audioFiles"]
-            if manifest["sourceArchiveSha256"] != expected["sha256"] or len(audio) != expected["audio_files"]:
-                raise ValueError("Missing or incorrect audited audio inventory")
-            if any(not name.startswith("audio/resources/") or ".." in PurePosixPath(name).parts
-                   or "\\" in name or ":" in name for name in audio):
-                raise ValueError("Unexpected audio resource path")
-            hashes = {**audio, "RESOURCE_MANIFEST.json": hashlib.sha256(manifest_bytes).hexdigest()}
-            binary_hash = hashlib.sha256(read(binary)).hexdigest()
-            sizes = sum(len(read(name)) for name in audio)
-            if sizes != expected["audio_bytes"]:
-                raise ValueError("Bundled audio size does not match the audited input")
-        except (KeyError, AttributeError, json.JSONDecodeError) as error:
-            raise ValueError(f"Incomplete resource bundle: {path.name}") from error
-    packaging.verify_archive(path, binary, binary_hash, hashes)
-    return manifest
+    try:
+        with (zipfile.ZipFile(path) if platform.startswith("windows") else tarfile.open(path)) as archive:
+            data = archive.read(binary) if isinstance(archive, zipfile.ZipFile) else archive.extractfile(binary).read()
+    except (KeyError, AttributeError) as error:
+        raise ValueError(f"Missing executable: {path.name}") from error
+    packaging.verify_archive(path, binary, hashlib.sha256(data).hexdigest())
 
 
-def collect(downloads, destination, version, resource_spec=None):
+def collect(downloads, destination, version):
     if destination.exists():
         raise ValueError(f"Refusing to replace existing attachments: {destination}")
-    if resource_spec is None:
-        resource_spec = json.loads((packaging.ROOT / "data/release-resources.json").read_text(encoding="utf-8"))
-    packages, notes, manifests = [], [], []
+    packages, notes = [], []
     for platform in packaging.TARGETS.values():
         folder = downloads / f"release-{platform}"
         extension = ".zip" if platform.startswith("windows") else ".tar.gz"
@@ -55,14 +36,12 @@ def collect(downloads, destination, version, resource_spec=None):
         digest = packaging.sha256(path)
         if (folder / "SHA256SUMS.txt").read_text(encoding="ascii").strip() != f"{digest}  {name}":
             raise ValueError(f"Checksum mismatch: {name}")
-        manifests.append(verify_resources(path, platform, resource_spec))
+        verify_package(path, platform)
         packages.append((path, digest))
         # Windows checkouts may use CRLF; compare the actual wording across hosts.
         notes.append((folder / "RELEASE_NOTES.md").read_text(encoding="utf-8").encode("utf-8"))
     if len(set(notes)) != 1:
         raise ValueError("Platform release notes do not agree")
-    if any(manifest != manifests[0] for manifest in manifests[1:]):
-        raise ValueError("Platforms must contain identical audio and embedded texture/logo manifests")
     destination.mkdir(parents=True)
     for path, _ in packages:
         shutil.copy2(path, destination / path.name)

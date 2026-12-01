@@ -69,6 +69,12 @@ fn registry() -> &'static Registry {
                 pitch: f("sound_pitch"),
             });
         }
+        // GrassBlockRenderFix: Beta's BlockGrass leaves getBlockTextureFromSide at
+        // its side tile, so its digging particles (side 0) show grass sides. The
+        // fix returns dirt below and the grass top above, keeping the side tile.
+        if let Some(grass) = &mut r.blocks[usize::from(crate::block::GRASS)] {
+            grass.textures = [[2, 0, 3, 3, 3, 3]; 16];
+        }
         for i in data["items"].as_array().unwrap() {
             r.max_stack.insert(
                 i["id"].as_u64().unwrap() as u16,

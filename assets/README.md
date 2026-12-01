@@ -40,10 +40,9 @@ and add it to `ALL`; only bundle packs whose authors allow redistribution.
 
 ## Other files
 
-Release audio is packaged separately under `audio/resources` beside the executable.
-The release packager adds 224 audited Oggs from the ignored local resource input,
-without checking resource bytes into Git. RESOURCE_MANIFEST.json in the package
-records all audio hashes and the embedded logo hash.
+Release packages contain only the executable and README.txt. The client downloads
+the sounds, music and records into `audio/resources` in its data folder on first
+launch, unless a local copy or a custom sound path is found.
 
 `oxide-logo.png` is the custom Oxide title artwork supplied by the user. It is
 embedded separately, retains its source transparency, and is selected through

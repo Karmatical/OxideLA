@@ -10,14 +10,23 @@ impl App {
             if self.gui.screen == gui::Screen::ItemsControls {
                 self.gui.item_binding = None;
             }
-            if self
+            match self
                 .gui
                 .click_chat_link(self.cursor, (size.width, size.height))
             {
-                if !self.gui.options.chat_link_prompt {
-                    self.menu_action(gui::Action::OpenChatLink, event_loop);
+                Some(gui::ChatLink::Web) => {
+                    if !self.gui.options.chat_link_prompt {
+                        self.menu_action(gui::Action::OpenChatLink, event_loop);
+                    }
+                    return;
                 }
-                return;
+                Some(gui::ChatLink::Screenshots) => {
+                    if let Err(e) = menu::open_folder(&settings::root().join("screenshots")) {
+                        eprintln!("Could not open the screenshots folder: {e:#}");
+                    }
+                    return;
+                }
+                None => {}
             }
             if let Some(a) = self.gui.click(self.cursor, (size.width, size.height)) {
                 self.effects.ui_click();
@@ -439,17 +448,33 @@ impl App {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let path = settings::root().join(format!("screenshots/oxide-{time}.png"));
+        let name = format!("oxide-{time}.png");
+        let path = settings::root().join("screenshots").join(&name);
         let terrain = self
             .remote
             .as_ref()
             .map(|s| &s.terrain)
             .or(self.offline.as_ref());
         let view = self.camera.view(self.perspective, terrain);
-        if let Some(renderer) = &mut self.renderer
-            && let Err(error) = renderer.snapshot(&view, &path)
-        {
-            eprintln!("Screenshot failed: {error:#}");
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        // ScreenShotHelper.saveScreenshot's chat line, added after the capture so it isn't in it.
+        let line = match renderer.snapshot(&view, &path) {
+            Ok(()) => {
+                self.gui.screenshots.push(name.clone());
+                format!("{}{name}", gui::SCREENSHOT_SAVED)
+            }
+            Err(error) => {
+                eprintln!("Screenshot failed: {error:#}");
+                format!("Failed to save: {error}")
+            }
+        };
+        if let Some(session) = &mut self.remote {
+            session.chat.push_back((line, Instant::now()));
+            while session.chat.len() > 100 {
+                session.chat.pop_front();
+            }
         }
     }
 }

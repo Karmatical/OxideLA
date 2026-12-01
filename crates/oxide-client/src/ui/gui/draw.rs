@@ -1140,11 +1140,21 @@ impl Gui {
                 if open || time.elapsed().as_secs_f32() < 10. {
                     let age = time.elapsed().as_secs_f32();
                     let plain = crate::chat_links::plain(message);
-                    let links = if self.options.chat_links {
+                    let mut links = if self.options.chat_links {
                         crate::chat_links::links(&plain)
                     } else {
                         Vec::new()
                     };
+                    // The game's own file, so it links whatever the website setting says.
+                    if let Some(name) = plain
+                        .strip_prefix(SCREENSHOT_SAVED)
+                        .filter(|name| self.screenshots.iter().any(|shot| shot == name))
+                    {
+                        links = vec![(
+                            plain.len() - name.len()..plain.len(),
+                            SCREENSHOT_LINK.into(),
+                        )];
+                    }
                     let message = if self.options.chat_colors {
                         message
                     } else {

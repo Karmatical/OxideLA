@@ -169,6 +169,15 @@ pub enum Packet {
     Respawn(Option<i8>),
     Chat(String),
     Disconnect(String),
+    /// Hydra Protocol Packet252EstablishChannel: open the TCPModem side channel at host:port.
+    /// Sent by a Hydra server that saw [`HYDRA_LOGIN_DIMENSION`] in our Packet1Login. The port
+    /// is the raw Java int; the channel code validates it. The browser build ignores it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    EstablishChannel {
+        host: String,
+        port: i32,
+        protocol_version: i32,
+    },
     /// Alpha: the player's own inventory, -1 main, -2 crafting grid, -3 armour.
     PlayerInventory {
         kind: i32,
@@ -403,6 +412,11 @@ fn read_packet_body(read: &mut impl Read, id: u8) -> Result<Packet> {
         }
         9 => Packet::Respawn(Some(read.read_java_byte()?)),
         255 => Packet::Disconnect(read.read_java_string16(32767)?),
+        252 => Packet::EstablishChannel {
+            host: read.read_java_string16(HYDRA_CHANNEL_HOST_LIMIT)?,
+            port: read.read_java_int()?,
+            protocol_version: read.read_java_int()?,
+        },
         // Fixed-size client-bound packet bodies.
         4 => Packet::Time(read.read_java_long()?),
         5 => {
@@ -960,12 +974,29 @@ pub fn handshake(username: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// The dimension byte Oxide sends in its Packet1Login: bits `00 00 01 01`. It tells a Hydra
+/// Protocol server that this client supports the TCPModem side channel; vanilla servers read the
+/// byte and ignore it.
+pub const HYDRA_LOGIN_DIMENSION: i8 = 0b0000_0101;
+/// Longest host, in UTF-16 units, that Packet252EstablishChannel may carry.
+pub const HYDRA_CHANNEL_HOST_LIMIT: usize = 64;
+
+/// Packet252EstablishChannel as a Hydra server writes it: host, port, protocol version.
+#[cfg(test)]
+pub fn establish_channel(host: &str, port: i32, protocol_version: i32) -> Result<Vec<u8>> {
+    let mut bytes = vec![252];
+    bytes.write_java_string16(host)?;
+    bytes.write_java_int(port)?;
+    bytes.write_java_int(protocol_version)?;
+    Ok(bytes)
+}
+
 pub fn login(username: &str) -> Result<Vec<u8>> {
     let mut bytes = vec![1];
     bytes.write_java_int(14)?;
     bytes.write_java_string16(username)?;
     bytes.write_java_long(0)?;
-    bytes.write_java_byte(0)?;
+    bytes.write_java_byte(HYDRA_LOGIN_DIMENSION)?;
     Ok(bytes)
 }
 
