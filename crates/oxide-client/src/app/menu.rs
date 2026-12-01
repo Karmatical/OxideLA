@@ -1211,7 +1211,7 @@ impl App {
 
 /// Show `path` in the system file manager. Never hands it to a generic opener such as
 /// xdg-open, which may give folders to a browser or an editor.
-fn open_folder(path: &std::path::Path) -> Result<()> {
+pub(super) fn open_folder(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "windows")]
     std::process::Command::new("explorer.exe")
         .arg(path)

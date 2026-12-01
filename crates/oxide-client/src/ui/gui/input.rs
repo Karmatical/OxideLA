@@ -4,14 +4,13 @@
 use super::*;
 
 impl Gui {
-    pub fn click_chat_link(&mut self, cursor: [f32; 2], size: (u32, u32)) -> bool {
+    pub fn click_chat_link(&mut self, cursor: [f32; 2], size: (u32, u32)) -> Option<ChatLink> {
         if !matches!(self.screen, Screen::Chat | Screen::Sleep)
             || self.pending_link.is_some()
-            || !self.options.chat_links
             || !self.options.chat_visible
             || self.options.chat_opacity == 0
         {
-            return false;
+            return None;
         }
         let p = cursor.map(|v| v / gui_size(size).0);
         let found = self
@@ -20,12 +19,12 @@ impl Gui {
             .iter()
             .find(|(rect, _)| inside(p, *rect))
             .map(|(_, url)| url.clone());
-        if let Some(url) = found {
-            self.pending_link = Some(url);
-            true
-        } else {
-            false
+        let url = found?;
+        if url == SCREENSHOT_LINK {
+            return Some(ChatLink::Screenshots);
         }
+        self.pending_link = Some(url);
+        Some(ChatLink::Web)
     }
     pub fn scroll_chat(&mut self, lines: i32) {
         let max = self.chat_max_scroll.get();
