@@ -21,7 +21,7 @@ const DEAD_ZONE: f32 = 18.;
 /// GUI pixels to a block of a slot's player.
 const PREVIEW: f32 = 19.;
 
-/// The emotes on the wheel when the player has not arranged it: one page.
+/// The emotes on the wheel's first page when the player has not arranged it.
 pub const DEFAULT_WHEEL: [&str; SLOTS] = [
     "wave",
     "clap",
@@ -33,10 +33,10 @@ pub const DEFAULT_WHEEL: [&str; SLOTS] = [
     "rat_dance",
 ];
 
-/// Which emote sits in which slot of the wheel, by clip id, a page of `SLOTS` at a time. A
-/// slot may be empty, and may name a clip that is not loaded just now (its file is being
-/// edited, say): that slot shows empty and takes the clip back when it returns. Every emote
-/// that has no slot is in the collection, on the pages after the wheel's own.
+/// Which emote sits in which slot, by clip id, a page of `SLOTS` at a time. The first page is
+/// the wheel as it opens; the pages after it hold every other emote. A slot may be empty, and
+/// may name a clip that is not loaded just now (its file is being edited, say): that slot
+/// shows empty and takes the clip back when it returns.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layout {
     slots: Vec<Option<String>>,
@@ -61,29 +61,44 @@ impl Layout {
             .collect()
     }
 
-    /// A wheel nobody has arranged takes the default emotes. One that has been keeps what it
-    /// has: emotes new to the client wait in the collection to be put on it.
+    /// Gives every clip of the library a slot. A wheel nobody has arranged starts with the
+    /// default emotes on its first page. Emotes new to the wheel go to the pages after the
+    /// first, which stays as the player left it.
     pub fn sync(&mut self, library: &Library) {
         if self.slots.is_empty() {
             self.slots = DEFAULT_WHEEL
                 .iter()
                 .map(|id| library.find(id).map(|clip| clip.id.clone()))
                 .collect();
-            self.trim();
         }
+        for clip in &library.clips {
+            if self.has(&clip.id) {
+                continue;
+            }
+            if self.slots.len() < SLOTS {
+                self.slots.resize(SLOTS, None);
+            }
+            match self.slots[SLOTS..].iter_mut().find(|slot| slot.is_none()) {
+                Some(slot) => *slot = Some(clip.id.clone()),
+                None => self.slots.push(Some(clip.id.clone())),
+            }
+        }
+        self.trim();
     }
 
-    /// Puts `to` where `from` sits on the wheel, unless `to` already has a slot.
+    /// Brings `to` to the first page in place of `from`, which takes the slot `to` had on a
+    /// later page. Nothing changes if `from` is not on the first page or `to` already is.
     pub fn replace(&mut self, from: &str, to: &str) {
-        if self.slots.iter().flatten().any(|id| id == to) {
+        let find = |slots: &[Option<String>], id: &str| {
+            slots.iter().position(|slot| slot.as_deref() == Some(id))
+        };
+        let Some(at) = find(&self.slots, from).filter(|at| *at < SLOTS) else {
             return;
-        }
-        if let Some(slot) = self
-            .slots
-            .iter_mut()
-            .find(|slot| slot.as_deref() == Some(from))
-        {
-            *slot = Some(to.to_owned());
+        };
+        match find(&self.slots, to) {
+            Some(other) if other < SLOTS => {}
+            Some(other) => self.slots.swap(at, other),
+            None => self.slots[at] = Some(to.to_owned()),
         }
     }
 
@@ -111,22 +126,6 @@ impl Layout {
         self.trim();
     }
 
-    /// Puts an emote from the collection in a slot; what sat there goes to the collection.
-    fn place(&mut self, slot: usize, id: &str) {
-        if self.slots.len() <= slot {
-            self.slots.resize(slot + 1, None);
-        }
-        self.slots[slot] = Some(id.to_owned());
-    }
-
-    /// Takes a slot's emote off the wheel, into the collection.
-    fn clear(&mut self, slot: usize) {
-        if let Some(slot) = self.slots.get_mut(slot) {
-            *slot = None;
-        }
-        self.trim();
-    }
-
     fn pages(&self) -> usize {
         self.slots.len().div_ceil(SLOTS).max(1)
     }
@@ -138,28 +137,8 @@ pub enum Released {
     Nothing,
     /// The pressed emote was let go where it was: play it.
     Play(String),
-    /// An emote was dropped somewhere else: the layout changed.
+    /// An emote was dropped on another slot: the layout changed.
     Moved,
-}
-
-/// A place the pointer can be over: a slot of the wheel, or an emote of the collection.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Spot {
-    Wheel(usize),
-    /// A collection page's slot, with the emote in it if it has one.
-    More(Option<String>),
-}
-
-/// The wheel's pages as they are now: its own, one more to drop on while an emote is held,
-/// then the collection's.
-struct Pages<'a> {
-    wheel: usize,
-    more: Vec<&'a str>,
-}
-impl Pages<'_> {
-    fn count(&self) -> usize {
-        self.wheel + self.more.len().div_ceil(SLOTS)
-    }
 }
 
 #[derive(Default)]
@@ -167,8 +146,8 @@ pub struct Wheel {
     pub open: bool,
     pointer: Vec2,
     page: usize,
-    /// What the mouse button went down on, held to be dropped somewhere else.
-    grabbed: Option<Spot>,
+    /// The slot the mouse button went down on, held to be dropped on another.
+    grabbed: Option<usize>,
     /// When the wheel opened: its previews play from then.
     opened: Option<Instant>,
 }
@@ -192,25 +171,20 @@ impl Wheel {
             .clamp_length_max(REACH);
     }
 
-    fn pages<'a>(&self, layout: &Layout, library: &'a Library) -> Pages<'a> {
-        Pages {
-            wheel: layout.pages() + usize::from(self.grabbed.is_some()),
-            more: library
-                .clips
-                .iter()
-                .map(|clip| clip.id.as_str())
-                .filter(|id| !layout.has(id))
-                .collect(),
-        }
+    /// The pages there are to turn to. While an emote is held there is an empty one after the
+    /// last, to start a new page with it.
+    fn pages(&self, layout: &Layout) -> usize {
+        layout.pages() + usize::from(self.grabbed.is_some())
     }
 
-    pub fn scroll(&mut self, steps: i32, layout: &Layout, library: &Library) {
-        let pages = self.pages(layout, library).count() as i32;
-        self.page = (self.page(layout, library) as i32 - steps).rem_euclid(pages) as usize;
+    /// Turns the page: scrolling down goes on, up goes back, round from either end.
+    pub fn scroll(&mut self, steps: i32, layout: &Layout) {
+        let pages = self.pages(layout) as i32;
+        self.page = (self.page(layout) as i32 - steps).rem_euclid(pages) as usize;
     }
 
-    fn page(&self, layout: &Layout, library: &Library) -> usize {
-        self.page.min(self.pages(layout, library).count() - 1)
+    fn page(&self, layout: &Layout) -> usize {
+        self.page.min(self.pages(layout) - 1)
     }
 
     /// The slot of the page the pointer is over, counted clockwise from the top.
@@ -222,83 +196,44 @@ impl Wheel {
         Some((turn * SLOTS as f32).round().rem_euclid(SLOTS as f32) as usize)
     }
 
-    /// What is in a slot of a page: a slot of the wheel, or an emote of the collection.
-    fn spot(&self, page: usize, slot: usize, pages: &Pages<'_>) -> Spot {
-        if page < pages.wheel {
-            Spot::Wheel(page * SLOTS + slot)
-        } else {
-            let index = (page - pages.wheel) * SLOTS + slot;
-            Spot::More(pages.more.get(index).map(|id| (*id).to_owned()))
-        }
-    }
-
-    fn hovered(&self, layout: &Layout, library: &Library) -> Option<Spot> {
-        let pages = self.pages(layout, library);
-        Some(self.spot(self.page(layout, library), self.slot()?, &pages))
-    }
-
-    fn emote(spot: &Spot, layout: &Layout) -> Option<String> {
-        match spot {
-            Spot::Wheel(slot) => layout.get(*slot).map(str::to_owned),
-            Spot::More(id) => id.clone(),
-        }
+    /// The slot the pointer is over, among all the pages'.
+    fn hovered(&self, layout: &Layout) -> Option<usize> {
+        Some(self.page(layout) * SLOTS + self.slot()?)
     }
 
     /// The emote the pointer is over, by its id.
-    pub fn selected(&self, layout: &Layout, library: &Library) -> Option<String> {
-        Self::emote(&self.hovered(layout, library)?, layout)
+    pub fn selected<'a>(&self, layout: &'a Layout) -> Option<&'a str> {
+        layout.get(self.hovered(layout)?)
     }
 
     /// The mouse button going down picks up the emote under the pointer.
-    pub fn press(&mut self, layout: &Layout, library: &Library) {
-        let spot = self
-            .hovered(layout, library)
-            .filter(|spot| Self::emote(spot, layout).is_some());
-        // Holding an emote puts a page to drop it on before the collection's.
-        if spot.is_some() && self.page(layout, library) >= layout.pages() {
-            self.page = self.page(layout, library) + 1;
-        }
-        self.grabbed = spot;
+    pub fn press(&mut self, layout: &Layout) {
+        self.grabbed = self
+            .hovered(layout)
+            .filter(|&slot| layout.get(slot).is_some());
     }
 
-    /// The mouse button coming up. On what it went down on, that plays; a slot dropped on
-    /// another exchanges the two; an emote from the collection takes the slot it is dropped
-    /// on; one dropped on the collection leaves the wheel; in the middle nothing changes.
-    pub fn release(&mut self, layout: &mut Layout, library: &Library) -> Released {
+    /// The mouse button coming up: on the slot it went down on that plays it, on another
+    /// (of any page) it exchanges the two, and in the middle it leaves the emote where it was.
+    pub fn release(&mut self, layout: &mut Layout) -> Released {
         // Found while the emote is still held, when there is a page more to be over.
-        let hovered = self.hovered(layout, library);
-        let page = self.page(layout, library);
-        let wheel_pages = layout.pages();
+        let hovered = self.hovered(layout);
+        let page = self.page(layout);
         let Some(from) = self.grabbed.take() else {
             return Released::Nothing;
         };
-        let released = match (&from, hovered) {
-            (from, Some(to)) if *from == to => match Self::emote(from, layout) {
-                Some(id) => Released::Play(id),
+        let released = match hovered {
+            Some(to) if to == from => match layout.get(from) {
+                Some(id) => Released::Play(id.to_owned()),
                 None => Released::Nothing,
             },
-            (Spot::Wheel(a), Some(Spot::Wheel(b))) => {
-                layout.swap(*a, b);
+            Some(to) => {
+                layout.swap(from, to);
                 Released::Moved
             }
-            (Spot::More(Some(id)), Some(Spot::Wheel(slot))) => {
-                layout.place(slot, id);
-                Released::Moved
-            }
-            (Spot::Wheel(slot), Some(Spot::More(_))) => {
-                layout.clear(*slot);
-                Released::Moved
-            }
-            _ => Released::Nothing,
+            None => Released::Nothing,
         };
-        // The page to drop on is gone (or became the wheel's own): stay on what was shown.
-        self.page = if page < wheel_pages {
-            page
-        } else if page == wheel_pages {
-            page.min(layout.pages())
-        } else {
-            layout.pages() + (page - wheel_pages - 1)
-        };
+        self.page = page.min(layout.pages() - 1);
         released
     }
 
@@ -317,20 +252,20 @@ impl Wheel {
         now: Instant,
     ) {
         let center = Vec2::new((w / 2.).floor(), (h / 2.).floor());
-        let pages = self.pages(layout, library);
-        let page = self.page(layout, library);
-        let hovered = self.hovered(layout, library);
+        let pages = self.pages(layout);
+        let page = self.page(layout);
+        let hovered = self.hovered(layout);
         let point = |turn: f32, radius: f32| {
             let angle = turn * TAU;
             center + Vec2::new(angle.sin(), -angle.cos()) * radius
         };
         let slot_turn = 1. / SLOTS as f32;
-        let clip = |spot: &Spot| Self::emote(spot, layout).and_then(|id| library.find(&id));
+        let clip = |slot: usize| layout.get(slot).and_then(|id| library.find(id));
         for slot in 0..SLOTS {
-            let spot = self.spot(page, slot, &pages);
-            let chosen = hovered.as_ref() == Some(&spot);
-            let held = self.grabbed.as_ref() == Some(&spot) && clip(&spot).is_some();
-            let filled = clip(&spot).is_some();
+            let index = page * SLOTS + slot;
+            let chosen = hovered == Some(index);
+            let held = self.grabbed == Some(index);
+            let filled = clip(index).is_some();
             // A held emote can be dropped on any slot, an empty one too.
             let (color, alpha) = if chosen && (filled || self.grabbed.is_some()) {
                 ([1.; 3], 0.45)
@@ -361,41 +296,43 @@ impl Wheel {
                 );
             }
             // The held emote travels with the pointer instead.
-            if let Some(clip) = clip(&spot).filter(|_| !held) {
+            if let Some(clip) = clip(index).filter(|_| !held) {
                 let at = point(slot as f32 * slot_turn, (INNER + OUTER) / 2.);
                 self.draw_emote(b, clip, at, chosen, look, now);
             }
         }
-        if let Some(clip) = self.grabbed.as_ref().and_then(clip) {
+        if let Some(clip) = self.grabbed.and_then(clip) {
             self.draw_emote(b, clip, center + self.pointer, true, look, now);
         }
-        // The middle says which pages these are: the wheel's own, or the collection's.
-        let (title, number, of) = if page < pages.wheel {
-            ("Wheel", page + 1, pages.wheel)
-        } else {
-            ("More", page - pages.wheel + 1, pages.count() - pages.wheel)
-        };
+        // The middle says which page this is, in words and as a row of marks, one a page.
         if library.clips.is_empty() {
             b.center("No emotes", center.x, center.y - 4., [0.75; 3]);
         } else {
-            b.center(title, center.x, center.y - 9., [0.75; 3]);
-            if of > 1 {
-                b.center(
-                    &format!("{number}/{of}"),
-                    center.x,
-                    center.y + 1.,
-                    [0.75; 3],
-                );
+            b.center("Page", center.x, center.y - 14., [0.75; 3]);
+            b.center(
+                &format!("{} of {pages}", page + 1),
+                center.x,
+                center.y - 4.,
+                [1., 1., 0.63],
+            );
+            let shown = pages.min(9);
+            let left = center.x - (shown as f32 * 6. - 2.) / 2.;
+            for mark in 0..shown {
+                let here = mark == page.min(shown - 1);
+                let color = if here { [1., 1., 0.63] } else { [0.5; 3] };
+                b.solid([left + mark as f32 * 6., center.y + 9., 4., 4.], color);
             }
         }
         let below = center.y + OUTER + 4.;
         if below + 9. <= h {
             let hint = if self.grabbed.is_some() {
-                "Drop on a slot, or on More to take it off"
-            } else if cfg!(debug_assertions) {
-                "Scroll for more, drag to move, right click to edit"
+                "Scroll to turn the page, let go on a slot"
+            } else if pages > 1 && cfg!(debug_assertions) {
+                "Scroll: next page. Drag: move. Right click: edit"
+            } else if pages > 1 {
+                "Scroll: next page. Drag: move an emote"
             } else {
-                "Scroll for more, drag to rearrange"
+                "Drag an emote to move it"
             };
             b.center(hint, center.x, below, [0.63; 3]);
         }

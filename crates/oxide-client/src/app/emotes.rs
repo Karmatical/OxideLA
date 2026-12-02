@@ -32,8 +32,8 @@ impl App {
         }
         let before = self.emote_layout.clone();
         self.emote_layout.sync(&self.emotes);
-        // Wheels arranged before the collection existed had every emote on them: the rat
-        // dance takes the hat tip's slot once, and the hat tip waits in the collection.
+        // On a wheel arranged before the rat dance shipped, it and the hat tip change places
+        // once: the dance on the first page, the hat tip on the page after.
         let migrate = self.gui.options.emote_wheel_version < settings::EMOTE_WHEEL_VERSION;
         if migrate {
             self.emote_layout.replace("tip_hat", "rat_dance");
@@ -58,8 +58,8 @@ impl App {
         let dragging = self.emote_wheel.dragging();
         let clip = self
             .emote_wheel
-            .selected(&self.emote_layout, &self.emotes)
-            .and_then(|id| self.emotes.find(&id).cloned());
+            .selected(&self.emote_layout)
+            .and_then(|id| self.emotes.find(id).cloned());
         self.emote_wheel.close();
         if let Some(clip) = clip.filter(|_| !dragging) {
             self.play_emote(clip);
@@ -70,13 +70,10 @@ impl App {
     /// drops it on another.
     pub(super) fn emote_wheel_button(&mut self, pressed: bool) {
         if pressed {
-            self.emote_wheel.press(&self.emote_layout, &self.emotes);
+            self.emote_wheel.press(&self.emote_layout);
             return;
         }
-        match self
-            .emote_wheel
-            .release(&mut self.emote_layout, &self.emotes)
-        {
+        match self.emote_wheel.release(&mut self.emote_layout) {
             emote_wheel::Released::Play(id) => {
                 let clip = self.emotes.find(&id).cloned();
                 self.emote_wheel.close();

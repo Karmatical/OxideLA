@@ -122,6 +122,19 @@ fn clip_of(frames: Vec<Vec<Mat4>>) -> Clip {
     retarget(&motion, "test", "Test").unwrap()
 }
 
+/// Each pose held for five ticks, so that the middle of each stands clear of the smoothing
+/// between one pose and the next: pose n is at tick `at(n)`.
+fn held(poses: Vec<Vec<Mat4>>) -> Vec<Vec<Mat4>> {
+    poses
+        .into_iter()
+        .flat_map(|pose| std::iter::repeat_n(pose, 5))
+        .collect()
+}
+
+fn at(pose: usize) -> f32 {
+    (pose * 5 + 2) as f32
+}
+
 fn value(clip: &Clip, bone: Bone, channel: Channel, tick: f32) -> [f32; 3] {
     clip.value_at(Target::Bone(bone), channel, tick)
 }
@@ -147,24 +160,27 @@ fn a_t_pose_becomes_the_players_arms_held_out() {
         frame[LEFT_ARM] = Mat4::from_translation(places[LEFT_ARM]) * turned;
         frame
     };
-    let clip = clip_of(vec![pose(&rest), hanging(&down), hanging(&folded)]);
-    assert_eq!(clip.length, 2.);
+    let clip = clip_of(held(vec![pose(&rest), hanging(&down), hanging(&folded)]));
+    assert_eq!(clip.length, 14.);
     assert!(!clip.head_follows_look);
     // The player's arms hang at rest; held out sideways they are rolled a quarter turn,
     // each away from the body (the left arm is the model's +X).
     assert!(near(
-        value(&clip, Bone::LeftArm, Channel::Rot, 0.),
+        value(&clip, Bone::LeftArm, Channel::Rot, at(0)),
         [0., 0., -90.]
     ));
     assert!(near(
-        value(&clip, Bone::RightArm, Channel::Rot, 0.),
+        value(&clip, Bone::RightArm, Channel::Rot, at(0)),
         [0., 0., 90.]
     ));
     // Hanging down is the player's own rest: no turn at all, and no bend.
-    assert!(near(value(&clip, Bone::LeftArm, Channel::Rot, 1.), [0.; 3]));
-    assert!(value(&clip, Bone::LeftArm, Channel::Bend, 1.)[0].abs() < 0.05);
+    assert!(near(
+        value(&clip, Bone::LeftArm, Channel::Rot, at(1)),
+        [0.; 3]
+    ));
+    assert!(value(&clip, Bone::LeftArm, Channel::Bend, at(1))[0].abs() < 0.05);
     // The folded elbow is the natural bend, a quarter turn, with its hinge unturned.
-    let bend = value(&clip, Bone::LeftArm, Channel::Bend, 2.);
+    let bend = value(&clip, Bone::LeftArm, Channel::Bend, at(2));
     assert!(
         (bend[0] - 90.).abs() < 0.05 && bend[1].abs() < 0.05,
         "{bend:?}"
@@ -207,30 +223,30 @@ fn the_body_travels_turns_and_bows_with_the_source() {
             }
         })
         .collect();
-    let clip = clip_of(vec![pose(&rest), moved, bowed]);
+    let clip = clip_of(held(vec![pose(&rest), moved, bowed]));
     // Height is from the rest pose, in the player's pixels, with down positive.
     assert!(near(
-        value(&clip, Bone::Root, Channel::Pos, 1.),
+        value(&clip, Bone::Root, Channel::Pos, at(1)),
         [0., 3., 0.]
     ));
-    assert!(near(value(&clip, Bone::Root, Channel::Pos, 0.), [0.; 3]));
+    assert!(near(value(&clip, Bone::Root, Channel::Pos, at(0)), [0.; 3]));
     // A turn to the figure's left is a yaw of the whole body, and nothing else.
-    let rot = value(&clip, Bone::Root, Channel::Rot, 1.);
+    let rot = value(&clip, Bone::Root, Channel::Rot, at(1));
     assert!(rot[0].abs() < 0.05 && rot[2].abs() < 0.05 && (rot[1].abs() - 90.).abs() < 0.05);
-    assert!(value(&clip, Bone::Torso, Channel::Bend, 1.)[0].abs() < 0.05);
+    assert!(value(&clip, Bone::Torso, Channel::Bend, at(1))[0].abs() < 0.05);
     // The arms rode the turn: against the chest they are still held out.
     assert!(near(
-        value(&clip, Bone::LeftArm, Channel::Rot, 1.),
+        value(&clip, Bone::LeftArm, Channel::Rot, at(1)),
         [0., 0., -90.]
     ));
     // A bow is the torso's bend, forward, with the hips still.
-    let bend = value(&clip, Bone::Torso, Channel::Bend, 2.);
+    let bend = value(&clip, Bone::Torso, Channel::Bend, at(2));
     assert!(
         (bend[0] - 90.).abs() < 0.05 && bend[1].abs() < 0.05,
         "{bend:?}"
     );
-    assert!(near(value(&clip, Bone::Root, Channel::Rot, 2.), [0.; 3]));
-    assert!(near(value(&clip, Bone::Head, Channel::Rot, 2.), [0.; 3]));
+    assert!(near(value(&clip, Bone::Root, Channel::Rot, at(2)), [0.; 3]));
+    assert!(near(value(&clip, Bone::Head, Channel::Rot, at(2)), [0.; 3]));
 }
 
 #[test]
@@ -275,4 +291,47 @@ fn skeletons_the_player_cannot_follow_are_refused() {
         up: Vec3::Y,
     };
     assert!(retarget(&still, "x", "X").is_err());
+}
+
+#[test]
+fn a_fold_keeps_its_direction_through_straight() {
+    // A knee folding back 30 degrees, straightening, and folding on the other way: measured
+    // as a fold that is never negative, its hinge half a turn round on the far side, with
+    // the hinge swinging about where the limb is nearly straight.
+    let mut folds: Vec<[f32; 3]> = [30., 20., 10., 1., 0.5, 1., 10., 20., 30.]
+        .into_iter()
+        .zip([4., 5., 3., 80., -120., 170., 184., 186., 185.])
+        .map(|(angle, hinge)| [angle, hinge, 0.])
+        .collect();
+    steady_folds(&mut folds);
+    // The hinge stays near where it was all the way through, drifting least where the fold
+    // is deep enough to show.
+    for fold in &folds {
+        assert!((fold[1] - 4.5).abs() < 10., "{folds:?}");
+    }
+    // The far side is the same fold with its sign changed.
+    assert!(folds[..3].iter().all(|fold| fold[0] > 0.));
+    assert!(folds[6..].iter().all(|fold| fold[0] < 0.));
+    assert_eq!(folds[8][0], -30.);
+    // A limb that starts straight takes the direction of its first real fold.
+    let mut late: Vec<[f32; 3]> = vec![[0.5, -170., 0.], [1., 95., 0.], [25., 40., 0.]];
+    steady_folds(&mut late);
+    assert!(
+        late.iter().all(|fold| (fold[1] - 40.).abs() < 1.),
+        "{late:?}"
+    );
+}
+
+#[test]
+fn smoothing_takes_out_a_shake_and_keeps_the_ends() {
+    let mut values: Vec<[f32; 3]> = [0., 10., 0., 10., 0.].map(|v| [v, 0., 5.]).into();
+    smooth(&mut values);
+    let first: Vec<f32> = values.iter().map(|value| value[0]).collect();
+    assert_eq!(first, [0., 5., 5., 5., 0.]);
+    assert!(values.iter().all(|value| value[2] == 5.));
+    // A steady climb is left as it is.
+    let mut climb: Vec<[f32; 3]> = (0..6).map(|i| [i as f32 * 2., 0., 0.]).collect();
+    let before = climb.clone();
+    smooth(&mut climb);
+    assert_eq!(climb, before);
 }

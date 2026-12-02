@@ -71,7 +71,7 @@ folder, and they play as they arrive.
 | E, Q | Inventory, drop item |
 | T, / | Chat, command |
 | Left Ctrl | Zoom |
-| B (hold) | Emote wheel: move the mouse to pick, let go to play; scroll for more emotes, drag one to move it |
+| B (hold) | Emote wheel: move the mouse to pick, let go to play; scroll to turn the page, drag an emote to move it |
 | M, X, C | Minimap settings, large map, add waypoint |
 | O, R, U | Item list, recipes, uses (in a container) |
 | F1, F2, F3, F5 | Hide HUD, screenshot, debug screen, camera view |
@@ -83,9 +83,10 @@ Keys can be changed under **Options > Controls**. Game controllers work too.
 Hold **B** for the emote wheel. Other Oxide players see your emotes on servers that run
 HydraProtocol.
 
-The wheel holds the emotes you use most; every other emote waits on the **More** pages after
-it (scroll to reach them). Click an emote there to play it, drag it onto a wheel slot to put it
-on the wheel, or drag a wheel emote onto More to take it off.
+The wheel opens on its first page, which holds the emotes you use most; every other emote is
+on the pages after it. Scroll to turn the page: the middle of the wheel shows which one you are
+on. To rearrange, press an emote and drag it onto another slot; scroll while holding it to drop
+it on another page.
 
 **Making your own (debug builds).** The emote editor is a developer's tool: it is only in
 builds made without `--release`. Right click an emote on the wheel to open it in the editor,

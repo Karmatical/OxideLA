@@ -461,9 +461,9 @@ pub const CHAT_BINDING: usize = 8;
 pub const ZOOM_BINDING: usize = 12;
 /// Oxide's minimap keys follow the Controls screen's; they have their own page.
 pub const MINIMAP_BINDINGS: std::ops::Range<usize> = 13..17;
-/// The wheel's arrangement now: 2 since emotes that are not on the wheel wait in its
-/// collection, and the rat dance took the hat tip's place on it.
-pub const EMOTE_WHEEL_VERSION: u8 = 2;
+/// The wheel's arrangement now: 3 since the rat dance took the hat tip's place on the first
+/// page, the hat tip going to the page after.
+pub const EMOTE_WHEEL_VERSION: u8 = 3;
 /// Held to open the emote wheel. It follows the minimap's keys, so files saved before it
 /// existed keep every key they had.
 pub const EMOTE_BINDING: usize = 17;

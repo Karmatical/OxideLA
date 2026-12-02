@@ -244,6 +244,51 @@ fn unwrap(values: &mut [[f32; 3]], axes: std::ops::Range<usize>) {
     }
 }
 
+/// Steadies a run of folds (`[angle, hinge turn, twist]` in degrees). A fold's direction is
+/// only as sure as the fold is deep: as a limb straightens, the hinge that says which way it
+/// folds swings wildly, and a fold passing through straight comes out the other side with
+/// its hinge half a turn round. So the hinge follows what it measured only as far as the
+/// fold is deep, and a fold through zero keeps its hinge and changes sign instead.
+fn steady_folds(values: &mut [[f32; 3]]) {
+    /// A fold this deep, in degrees, says its own direction.
+    const SURE: f32 = 12.;
+    let near = |from: f32, to: f32| to - ((to - from) / 360.).round() * 360.;
+    // The first moments take the direction of the first fold deep enough to have one.
+    let first = values
+        .iter()
+        .position(|value| value[0].abs() >= SURE)
+        .unwrap_or(0);
+    let mut hinge = values.get(first).map_or(0., |value| value[1]);
+    for index in (0..first).rev() {
+        values[index][1] = hinge;
+    }
+    hinge = values.first().map_or(0., |value| value[1]);
+    for value in values.iter_mut() {
+        let mut measured = near(hinge, value[1]);
+        // Nearer the opposite direction: the same fold, through straight.
+        if (measured - hinge).abs() > 90. {
+            measured = near(hinge, measured + 180.);
+            value[0] = -value[0];
+        }
+        let trust = (value[0].abs() / SURE).min(1.);
+        hinge += (measured - hinge) * trust;
+        value[1] = hinge;
+    }
+}
+
+/// Takes the shake out of a run of values: each becomes a quarter of the one before, half
+/// of itself and a quarter of the one after. The ends stay where they are.
+fn smooth(values: &mut [[f32; 3]]) {
+    let before = values.to_vec();
+    for index in 1..values.len().saturating_sub(1) {
+        for axis in 0..3 {
+            values[index][axis] = before[index - 1][axis] * 0.25
+                + before[index][axis] * 0.5
+                + before[index + 1][axis] * 0.25;
+        }
+    }
+}
+
 /// Keeps the keys a straight blend between the others cannot stand in for, to within
 /// `tolerance`: the first and last, and between them the one furthest off, and so on.
 fn simplify(values: &[[f32; 3]], tolerance: f32) -> Vec<usize> {
@@ -398,14 +443,7 @@ pub fn retarget(motion: &Motion, id: &str, name: &str) -> Result<Clip> {
             // A fold of `angle` about the hinge at turn t points the lower half along
             // (sin a sin t, cos a, sin a cos t), with a the angle for a leg and its negative
             // for an arm.
-            let hinge = if fold.to_degrees() < 2. {
-                // Too straight to say which way it folds: as it was, or unturned.
-                index
-                    .checked_sub(1)
-                    .map_or(0., |before| limb_bend[slot][before][1].to_radians())
-            } else {
-                (forward * reach.x).atan2(forward * reach.z)
-            };
+            let hinge = (forward * reach.x).atan2(forward * reach.z);
             limb_bend[slot][index] = [fold.to_degrees(), hinge.to_degrees(), 0.];
         }
     }
@@ -414,9 +452,13 @@ pub fn retarget(motion: &Motion, id: &str, name: &str) -> Result<Clip> {
     let mut track = |bone: Bone, channel: Channel, mut values: Vec<[f32; 3]>, tolerance: f32| {
         match channel {
             Channel::Rot => unwrap(&mut values, 0..3),
-            Channel::Bend => unwrap(&mut values, 1..3),
+            Channel::Bend => {
+                unwrap(&mut values, 2..3);
+                steady_folds(&mut values);
+            }
             _ => {}
         }
+        smooth(&mut values);
         // A track that never leaves rest says nothing.
         let rest = channel.rest();
         if values

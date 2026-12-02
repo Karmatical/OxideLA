@@ -130,8 +130,8 @@ impl App {
             if cfg!(debug_assertions) && state == ElementState::Pressed {
                 let clip = self
                     .emote_wheel
-                    .selected(&self.emote_layout, &self.emotes)
-                    .and_then(|id| self.emotes.find(&id).cloned());
+                    .selected(&self.emote_layout)
+                    .and_then(|id| self.emotes.find(id).cloned());
                 self.open_emote_editor(clip);
             }
             return;
@@ -248,8 +248,7 @@ impl App {
         self.wheel -= f64::from(steps);
         if self.emote_wheel.open {
             if steps != 0 {
-                self.emote_wheel
-                    .scroll(steps, &self.emote_layout, &self.emotes);
+                self.emote_wheel.scroll(steps, &self.emote_layout);
             }
             return;
         }
