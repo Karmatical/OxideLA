@@ -59,6 +59,7 @@
 
 mod emotecraft;
 mod fbx;
+mod glb;
 pub mod model;
 mod retarget;
 
@@ -1275,22 +1276,27 @@ impl Library {
 }
 
 /// The kinds of file `import` reads besides a clip's own JSON, by their extension.
-pub const IMPORTS: [&str; 1] = ["fbx"];
+pub const IMPORTS: [&str; 2] = ["fbx", "glb"];
 
 /// A clip made from another program's animation file, fitted to the player: a binary FBX
-/// file's skeleton animation (`fbx`, `retarget`), or a clip's own JSON or Emotecraft's.
+/// or binary glTF file's skeleton animation (`fbx`, `glb`, `retarget`), or a clip's own JSON
+/// or Emotecraft's.
 /// What the file is goes by what is in it, not by its name.
 pub fn import(id: &str, name: &str, bytes: &[u8]) -> Result<Clip> {
     if fbx::is_fbx(bytes) {
         let motion = fbx::read(bytes, TICKS_PER_SECOND).context("FBX file")?;
         return retarget::retarget(&motion, id, name).context("FBX file");
     }
+    if glb::is_glb(bytes) {
+        let motion = glb::read(bytes, TICKS_PER_SECOND).context("GLB file")?;
+        return retarget::retarget(&motion, id, name).context("GLB file");
+    }
     ensure!(
         !fbx::is_text_fbx(bytes),
         "FBX file is in the text form: export it as binary FBX"
     );
     let text = std::str::from_utf8(bytes)
-        .context("The file is neither a binary FBX animation nor an emote's JSON")?;
+        .context("The file is neither a binary FBX or GLB animation nor an emote's JSON")?;
     Clip::parse(id, text)
 }
 

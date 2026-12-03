@@ -69,7 +69,7 @@ fn joints_are_known_by_the_names_rigs_give_them() {
 
 /// A stick figure at rest in a T: Y up, facing +Z, so its left is +X. Legs are 10 long (5
 /// and 5), arms 6 (3 and 3). Returns the joints and each one's place.
-fn figure() -> (Vec<Joint>, Vec<Vec3>) {
+pub(crate) fn figure() -> (Vec<Joint>, Vec<Vec3>) {
     let listed: [(&str, Option<usize>, [f32; 3]); 15] = [
         ("mixamorig:Hips", None, [0., 10., 0.]),
         ("mixamorig:Spine", Some(0), [0., 15., 0.]),

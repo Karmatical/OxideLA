@@ -101,8 +101,9 @@ or right click an empty slot for a new one. In the editor:
 - Space plays, the arrow keys step, Delete removes the chosen limb's keys at the playhead,
   Ctrl+C / Ctrl+V copy and paste a pose, Ctrl+Z / Ctrl+Y undo and redo, Ctrl+S saves.
 
-- **Import** converts another program's animation to fit the player: a binary `.fbx` put in
-  the `emotes` folder, or dropped on the window. The skeleton's joints are found by name
+- **Import** converts another program's animation to fit the player: a binary `.fbx` or a
+  `.glb` (binary glTF; its first animation) put in the `emotes` folder, or dropped on the
+  window. The skeleton's joints are found by name
   (Unreal, Mixamo and Blender-style names are known) and its motion is refitted to the
   player's proportions and bends. **Blend end to start**, under **Clip**, closes a motion that
   does not quite loop.

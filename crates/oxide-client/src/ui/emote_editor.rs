@@ -642,7 +642,8 @@ impl Editor {
                 self.scroll = 0;
                 if self.import_menu && library.imports.is_empty() {
                     self.status =
-                        "Put an .fbx animation in the emotes folder, or drop one here".into();
+                        "Put an .fbx or .glb animation in the emotes folder, or drop one here"
+                            .into();
                 }
             }
             Act::Import(index) => {

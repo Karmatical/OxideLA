@@ -1,4 +1,5 @@
-//! Fitting a motion made for another skeleton to the player: the importer behind FBX files.
+//! Fitting a motion made for another skeleton to the player: the importer behind FBX and GLB
+//! files.
 //!
 //! A [`Motion`] is any skeleton with a rest pose and its joints' places in the world over
 //! time, however it was read. The player has far fewer bones than a game character (no
@@ -530,4 +531,4 @@ pub fn retarget(motion: &Motion, id: &str, name: &str) -> Result<Clip> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
