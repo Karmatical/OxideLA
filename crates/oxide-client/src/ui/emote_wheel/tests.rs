@@ -150,7 +150,7 @@ fn a_new_wheel_has_the_default_page_and_every_other_emote_after_it() {
     slots.sync(&built_in);
     let saved = slots.saved();
     assert_eq!(&saved[..SLOTS], DEFAULT_WHEEL);
-    assert_eq!(&saved[SLOTS..], ["tip_hat"]);
+    assert_eq!(&saved[SLOTS..], ["tip_hat", "scuba_dance"]);
     assert!(DEFAULT_WHEEL.iter().all(|id| built_in.find(id).is_some()));
     // An arranged wheel keeps its first page as it is, gap and all; emotes new to it go to
     // the pages after, into the first free slot there.

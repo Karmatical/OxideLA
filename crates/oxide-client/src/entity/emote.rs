@@ -1163,7 +1163,7 @@ impl Playing {
     }
 }
 
-const BUILT_IN: [(&str, &str); 9] = [
+const BUILT_IN: [(&str, &str); 10] = [
     ("wave", include_str!("../../../../assets/emotes/wave.json")),
     ("clap", include_str!("../../../../assets/emotes/clap.json")),
     (
@@ -1187,6 +1187,10 @@ const BUILT_IN: [(&str, &str); 9] = [
     (
         "rat_dance",
         include_str!("../../../../assets/emotes/rat_dance.json"),
+    ),
+    (
+        "scuba_dance",
+        include_str!("../../../../assets/emotes/scuba_dance.json"),
     ),
 ];
 

@@ -746,6 +746,39 @@ fn a_clip_is_closed_into_a_loop() {
 }
 
 #[test]
+fn the_scuba_dance_ships_as_a_short_loop() {
+    let library = Library::built_in();
+    let dance = library
+        .find("scuba_dance")
+        .expect("the built-in scuba dance");
+    assert_eq!(dance.name, "Scuba Dance");
+    assert!(dance.looping && dance.length == 20.);
+    // A hand is held over the face, so the head stays with the body, not the look.
+    assert!(!dance.head_follows_look);
+    // It comes round: every bone ends the loop where it began.
+    for track in dance.tracks() {
+        assert_eq!(
+            dance.value_at(track.target, track.channel, 0.),
+            dance.value_at(track.target, track.channel, dance.length),
+            "{:?} {:?}",
+            track.target,
+            track.channel
+        );
+    }
+    // One arm is held still over the face while the other waves.
+    let keys = |bone| {
+        dance
+            .track(Target::Bone(bone), Channel::Rot)
+            .unwrap()
+            .keys()
+            .len()
+    };
+    assert_eq!(keys(Bone::LeftArm), 1);
+    assert!(keys(Bone::RightArm) > 1);
+    assert!(dance.source.len() <= crate::hydra::channel::MAX_CLIP);
+}
+
+#[test]
 fn the_rat_dance_ships_as_a_loop_of_the_whole_body() {
     let library = Library::built_in();
     let dance = library.find("rat_dance").expect("the built-in rat dance");
