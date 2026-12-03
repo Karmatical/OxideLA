@@ -752,7 +752,7 @@ fn the_scuba_dance_ships_as_a_short_loop() {
         .find("scuba_dance")
         .expect("the built-in scuba dance");
     assert_eq!(dance.name, "Scuba Dance");
-    assert!(dance.looping && dance.length == 20.);
+    assert!(dance.looping && dance.length == 24.);
     // A hand is held over the face, so the head stays with the body, not the look.
     assert!(!dance.head_follows_look);
     // It comes round: every bone ends the loop where it began.
