@@ -352,3 +352,71 @@ fn a_figure_in_a_glb_file_becomes_a_clip() {
     assert!(near(turn(Bone::RightArm, 2.), [0., 0., 90.]));
     assert!(near(turn(Bone::RightArm, 18.), [0., 0., 90.]));
 }
+
+#[test]
+fn a_skins_space_is_that_of_a_node_above_it_whatever_pose_the_nodes_hold() {
+    // A spine of five joints under a root joint, all under a node that lays the model on
+    // its back at half the size. The nodes hold a moment of the motion, not the rest: the
+    // last joint is turned. And the root joint, which no mesh hangs from, is bound a quarter
+    // turn round from the rest, as exporters leave such joints.
+    let model = Mat4::from_scale_rotation_translation(
+        Vec3::splat(0.5),
+        glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        Vec3::ZERO,
+    );
+    let turned = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_3);
+    let mut nodes = vec![
+        json!({"name": "model", "matrix": model.to_cols_array(), "children": [1]}),
+        json!({"name": "top", "children": [2]}),
+    ];
+    for (at, name) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
+        let mut node = json!({"name": name, "translation": [0., 1., 0.]});
+        if name == "e" {
+            node["rotation"] = json!(turned.to_array());
+        } else {
+            node["children"] = json!([at + 3]);
+        }
+        nodes.push(node);
+    }
+    let mut data = Data::default();
+    let times = data.floats("SCALAR", 1, &[0., 1.]);
+    let turns = data.floats("VEC4", 4, &[turned.to_array(), turned.to_array()].concat());
+    let mut binds = vec![Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2).to_cols_array()];
+    binds.extend((1..=5).map(|up| moved([0., -(up as f32), 0.])));
+    let binds = data.floats("MAT4", 16, &binds.concat());
+    let json = json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"byteLength": data.bytes.len()}],
+        "bufferViews": data.views,
+        "accessors": data.accessors,
+        "nodes": nodes,
+        "skins": [{"joints": [1, 2, 3, 4, 5, 6], "inverseBindMatrices": binds}],
+        "animations": [{
+            "channels": [{"sampler": 0, "target": {"node": 6, "path": "rotation"}}],
+            "samplers": [{"input": times, "output": turns}],
+        }],
+    });
+    let motion = read(&file(&json, &data.bytes), 20.).unwrap();
+    let names: Vec<&str> = motion
+        .joints
+        .iter()
+        .map(|joint| joint.name.as_str())
+        .collect();
+    assert_eq!(names, ["model", "top", "a", "b", "c", "d", "e"]);
+    // The spine rests where the skin bound it, in the world the node above stands it in:
+    // not as the root joint's odd binding would carry it, a quarter turn off.
+    for (joint, up) in (2..=6).zip(1..=5) {
+        let bound = model.transform_point3(Vec3::new(0., up as f32, 0.));
+        assert!(near(at(&motion.rest[joint]), bound), "{}", names[joint]);
+    }
+    // And the last joint rests unturned, though the nodes hold it turned, as the motion
+    // has it throughout.
+    let along = |matrix: &Mat4| matrix.transform_vector3(Vec3::X);
+    assert!(near(
+        along(&motion.rest[6]),
+        model.transform_vector3(Vec3::X)
+    ));
+    let posed = model.transform_vector3(turned * Vec3::X);
+    assert!(near(along(&motion.frames[0][6]), posed));
+    assert!(!near(along(&motion.rest[6]), posed));
+}

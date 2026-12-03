@@ -594,19 +594,103 @@ pub fn read(bytes: &[u8], per_second: f32) -> Result<Motion> {
     };
     // A skin's rest is in the skin's own space, which is seldom the world's: the nodes above
     // a skeleton turn it upright and bring it to the file's units (Sketchfab's stand a Z-up
-    // model in centimetres under one such node). What carries a skin's space into the world
-    // is found at its topmost joint, as where that joint's own values rest it in the world
-    // against where the skin says it was bound.
+    // model in centimetres under one such node). What carries that space into the world
+    // shows at each joint, as where the joint's own values put it in the world against where
+    // the skin says it was bound. Joints at rest all show the same. But a file's nodes may
+    // hold a moment of the motion, and then each joint shows its own turn since rest too;
+    // and a root joint no mesh is bound to may be bound any way round.
+    //
+    // So the skin's space is taken to be that of a node above its joints, or the world's
+    // own: whichever most of the joints are nearest to showing. That is exact, where any one
+    // joint's showing has its pose in it. Only if none of those is near does the skin go by
+    // the joint the others agree with most.
     let own = pose(None, 0.);
-    let mut into_world: Vec<Option<DMat4>> = Vec::new();
-    for &node in &order {
-        if let Some((of, bound)) = bind[node] {
-            if into_world.len() <= of {
-                into_world.resize(of + 1, None);
+    // A transform's turn, and the size it scales by.
+    let turn_of = |matrix: &DMat4| {
+        let turn = glam::DMat3::from_mat4(*matrix);
+        let size = turn.determinant().abs().cbrt();
+        (matrix.is_finite() && size > 1e-12).then(|| (turn * (1. / size), size))
+    };
+    // How far two turns are apart: 0 for the same, 2 for a quarter turn, 8 for a half.
+    let apart = |a: &glam::DMat3, b: &glam::DMat3| {
+        (0..3)
+            .map(|axis| a.col(axis).distance_squared(b.col(axis)))
+            .sum::<f64>()
+    };
+    let middle = |mut values: Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values[values.len() / 2]
+    };
+    let skins = bind
+        .iter()
+        .flatten()
+        .map(|(of, _)| of + 1)
+        .max()
+        .unwrap_or(0);
+    let into_world: Vec<Option<DMat4>> = (0..skins)
+        .map(|skin| {
+            let bound: Vec<usize> = order
+                .iter()
+                .copied()
+                .filter(|&node| bind[node].is_some_and(|(of, _)| of == skin))
+                .collect();
+            let shown: Vec<(DMat4, glam::DMat3, f64)> = bound
+                .iter()
+                .filter_map(|&node| {
+                    let carries = own[slot[node]] * bind[node]?.1.inverse();
+                    let (turn, size) = turn_of(&carries)?;
+                    Some((carries, turn, size))
+                })
+                .collect();
+            if shown.is_empty() {
+                return None;
             }
-            into_world[of].get_or_insert(own[slot[node]] * bound.inverse());
-        }
-    }
+            let size = middle(shown.iter().map(|shown| shown.2).collect());
+            // The nodes above the skin's joints that are not joints of it themselves.
+            let mut above = vec![false; nodes.len()];
+            for &node in &bound {
+                let mut up = nodes[node].parent;
+                while let Some(parent) = up {
+                    if above[parent] {
+                        break;
+                    }
+                    above[parent] = bind[parent].is_none();
+                    up = nodes[parent].parent;
+                }
+            }
+            let spaces = std::iter::once(DMat4::IDENTITY).chain(
+                order
+                    .iter()
+                    .filter(|&&node| above[node])
+                    .map(|&node| own[slot[node]]),
+            );
+            let nearest = spaces
+                .filter_map(|space| {
+                    let (turn, scale) = turn_of(&space)?;
+                    // Of the skin's units, and as far from the joints as the middle one is.
+                    (0.9..=1.1).contains(&(size / scale)).then(|| {
+                        let off =
+                            middle(shown.iter().map(|shown| apart(&turn, &shown.1)).collect());
+                        (off, space)
+                    })
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            // Within some forty degrees of most joints: a pose's worth, not another space.
+            if let Some((off, space)) = nearest
+                && off < 1.
+            {
+                return Some(space);
+            }
+            shown
+                .iter()
+                .map(|(carries, turn, _)| {
+                    let off: f64 = shown.iter().map(|other| apart(turn, &other.1)).sum();
+                    (off, carries)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, carries)| *carries)
+        })
+        .collect();
     // Where the skin does not say, a joint rests as its own values place it under its
     // parent's rest.
     let rest: Vec<DMat4> = {

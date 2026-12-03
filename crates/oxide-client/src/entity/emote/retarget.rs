@@ -7,7 +7,8 @@
 //! rests with its arms down where most rigs rest in a T. So nothing is copied bone for bone:
 //!
 //! - The joints that matter are found by name (`upperarm_l`, `LeftForeArm`, `mixamorig:Hips`,
-//!   ...): the hips and chest as the joints the legs and the arms branch from.
+//!   `Bip01 R UpperArm`, ...): the hips and chest as the joints the legs and the arms branch
+//!   from.
 //! - Each of those joints' turn *since its rest pose* is what carries over. For the hips,
 //!   chest and head that turn is the bone's own. A limb's is applied to the player's limb as
 //!   it would lie along the source limb's rest direction, so a T-posed rig and the player's
@@ -66,8 +67,8 @@ enum Role {
 }
 
 /// Reads a role out of a joint's name, in the spellings rigs use: `upperarm_l`,
-/// `LeftForeArm`, `mixamorig:RightUpLeg`, `thigh.L`, `calf_r`. Helper joints (twist, roll and
-/// IK bones, end markers) have none.
+/// `LeftForeArm`, `mixamorig:RightUpLeg`, `thigh.L`, `calf_r`, `Bip01 R UpperArm`. Helper
+/// joints (twist, roll and IK bones, end markers) have none.
 fn role(name: &str) -> Option<Role> {
     // A namespace before a colon is the rig's, not the joint's.
     let name = name.rsplit(':').next().unwrap_or(name);
@@ -103,6 +104,9 @@ fn role(name: &str) -> Option<Role> {
         match word.as_str() {
             "l" | "left" => side = Some(Side::Left),
             "r" | "right" => side = Some(Side::Right),
+            // The rig's own mark on every joint (`Bip01 R UpperArm`, `DEF-thigh.L`,
+            // `mixamorig_Head`) says nothing of which joint it is.
+            "bip" | "biped" | "mixamorig" | "def" | "rig" | "bone" | "jnt" | "joint" | "bn" => {}
             word => {
                 // "leftarm" written as one word.
                 if let Some(rest) = word.strip_prefix("left") {
