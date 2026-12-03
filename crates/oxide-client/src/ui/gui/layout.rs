@@ -457,9 +457,15 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         let label = gui.options.label(*setting);
         let column = index % 2;
         let row = (index / 2) as f32;
+        let (center, top) = if *setting == Setting::Sensitivity {
+            // GuiOptions.initGui: integer division for the slider's origin.
+            ((w / 2.).floor(), top.floor())
+        } else {
+            (w / 2., top)
+        };
         add(
             [
-                w / 2. - 155. + column as f32 * 160.,
+                center - 155. + column as f32 * 160.,
                 top + row * 24.,
                 150.,
                 20.,

@@ -2,6 +2,7 @@
 use crate::{
     hud::{Builder, fit, gui_size},
     mesh::Mesh,
+    settings::Setting,
 };
 use std::collections::VecDeque;
 use web_time::Instant;
@@ -113,7 +114,7 @@ pub enum ChatLink {
     /// A saved screenshot's name: the screenshots folder.
     Screenshots,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     OpenChatLink,
     CancelChatLink,
@@ -184,7 +185,7 @@ pub enum Action {
     ToggleSmoothLighting,
     Change(crate::settings::Setting),
     PreviousPlayerMarker(crate::settings::Setting),
-    SetSlider(crate::settings::Setting, u16),
+    SetSlider(Setting, f32),
     Performance,
     Controls,
     Rebind(usize),
@@ -310,7 +311,7 @@ pub struct Gui {
     pub login_return: Screen,
     pub appearance_cache_busy: bool,
     pub appearance_cache_notice: String,
-    active_slider: Option<(crate::settings::Setting, [f32; 4])>,
+    active_slider: Option<(Setting, [f32; 4])>,
     history: Vec<String>,
     history_index: usize,
     edit_cursor: usize,
@@ -534,7 +535,13 @@ fn draw_button(
         4.,
     );
     if let Some(value) = slider {
-        let knob = x + value * (bw - 8.);
+        let offset = value * (bw - 8.);
+        // GuiSlider.mouseDragged: truncate the thumb's offset to a GUI pixel.
+        let knob = x + if button.action == Action::Change(Setting::Sensitivity) {
+            offset.trunc()
+        } else {
+            offset
+        };
         b.sprite([knob, y, 4., bh], [0., 66., 4., 20.], 4.);
         b.sprite([knob + 4., y, 4., bh], [196., 66., 4., 20.], 4.);
     }
@@ -1019,6 +1026,19 @@ fn featured_star(b: &mut Builder<'_>, x: f32, y: f32) {
 fn inside(p: [f32; 2], r: [f32; 4]) -> bool {
     p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3]
 }
+
+fn sensitivity_pointer(cursor: [f32; 2], size: (u32, u32), (w, h): (f32, f32)) -> [f32; 2] {
+    // GuiScreen.handleMouseInput: scale integer window pixels using the rounded-up GUI size.
+    let width = i64::from(size.0.max(1));
+    let height = i64::from(size.1.max(1));
+    let [x, y] = cursor.map(|v| i64::from(v as i32));
+    let y_from_bottom = height - 1 - y;
+    [
+        (x * w as i64 / width) as f32,
+        (h as i64 - 1 - y_from_bottom * h as i64 / height) as f32,
+    ]
+}
+
 struct Button {
     rect: [f32; 4],
     label: String,

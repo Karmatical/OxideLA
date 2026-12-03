@@ -96,7 +96,12 @@ impl Gui {
         self.draw_background(&mut b, w, h);
         let pointed = self.draw_screen(&mut b, w, h, mouse);
         self.draw_minimap_panel(&mut b, w, h, local_look);
-        self.draw_buttons(&mut b, w, h, mouse);
+        let sensitivity_mouse = if self.screen == Screen::Options {
+            sensitivity_pointer(cursor, size, (w, h))
+        } else {
+            mouse
+        };
+        self.draw_buttons(&mut b, w, h, mouse, sensitivity_mouse);
         self.draw_item_screens_over(&mut b, w, h, mouse);
         if self.screen == Screen::Achievements {
             // Keyboard.getKeyName of the inventory key, for the first achievement's note.
@@ -1024,7 +1029,14 @@ impl Gui {
         }
     }
 
-    fn draw_buttons(&self, b: &mut Builder<'_>, w: f32, h: f32, mouse: [f32; 2]) {
+    fn draw_buttons(
+        &self,
+        b: &mut Builder<'_>,
+        w: f32,
+        h: f32,
+        mouse: [f32; 2],
+        sensitivity_mouse: [f32; 2],
+    ) {
         for button in buttons(self, w, h) {
             if matches!(button.action, Action::ServerSelect(_)) {
                 continue;
@@ -1036,6 +1048,11 @@ impl Gui {
                 self.options.slider(setting)
             } else {
                 None
+            };
+            let mouse = if button.action == Action::Change(Setting::Sensitivity) {
+                sensitivity_mouse
+            } else {
+                mouse
             };
             if let Action::OpenCredit(url) = button.action {
                 let [x, y, width, _] = button.rect;

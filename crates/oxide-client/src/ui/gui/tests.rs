@@ -852,7 +852,7 @@ fn cache_clear_disabled_while_working() {
     );
     assert_eq!(
         gui.click([80., 98.], (320, 240)),
-        Some(Action::SetSlider(crate::settings::Setting::Fov, 5000))
+        Some(Action::SetSlider(crate::settings::Setting::Fov, 0.5))
     );
     assert!(gui.release_slider());
     assert_eq!(
@@ -1104,7 +1104,7 @@ fn sleep_button_and_fov_slider() {
         .unwrap();
     assert_eq!(
         gui.click([button.rect[0] + 4., button.rect[1] + 10.], (320, 240)),
-        Some(super::Action::SetSlider(crate::settings::Setting::Fov, 0))
+        Some(super::Action::SetSlider(crate::settings::Setting::Fov, 0.))
     );
     assert!(gui.drag_slider(
         [button.rect[0] + button.rect[2], button.rect[1] + 10.],
@@ -1125,7 +1125,7 @@ fn sleep_button_and_fov_slider() {
         gui.click([arm.rect[0] + 4., arm.rect[1] + 10.], (320, 240)),
         Some(super::Action::SetSlider(
             crate::settings::Setting::HandFov,
-            0
+            0.
         ))
     );
     assert!(gui.drag_slider([arm.rect[0] + arm.rect[2], arm.rect[1] + 10.], (320, 240)));
@@ -1219,7 +1219,7 @@ fn performance_controls_fit() {
     }
     assert_eq!(
         gui.click([160., slider.rect[1] + 10.], (320, 240)),
-        Some(Action::SetSlider(Setting::GraphicsQuality, 5000))
+        Some(Action::SetSlider(Setting::GraphicsQuality, 0.5))
     );
 }
 
@@ -1294,7 +1294,7 @@ fn sliders_capture_drag() {
     gui.open_options();
     assert_eq!(
         gui.click([9., 45.], (320, 240)),
-        Some(Action::SetSlider(crate::settings::Setting::Music, 0))
+        Some(Action::SetSlider(crate::settings::Setting::Music, 0.))
     );
     assert!(gui.drag_slider([400., 200.], (320, 240)));
     assert_eq!(gui.options.music, 100);
@@ -1303,10 +1303,53 @@ fn sliders_capture_drag() {
     assert!(gui.release_slider());
     assert!(!gui.drag_slider([100., 45.], (320, 240)));
     assert_eq!(gui.options.music, 0);
-    gui.options
-        .set_slider(crate::settings::Setting::Sensitivity, 0.75);
-    assert_eq!(gui.options.sensitivity, 150);
 }
+#[test]
+fn sensitivity_slider_uses_beta_gui_pixels() {
+    let mut gui = Gui::new(true);
+    gui.open_options();
+    let size = (961, 721);
+    let (scale, (w, h)) = gui_size(size);
+    let slider = buttons(&gui, w, h)
+        .into_iter()
+        .find(|button| button.action == Action::Change(Setting::Sensitivity))
+        .unwrap();
+    assert_eq!(scale, 3.);
+    assert_eq!(slider.rect, [165., 64., 150., 20.]);
+
+    assert_eq!(gui.click([512., 190.], size), None);
+    let Some(Action::SetSlider(Setting::Sensitivity, value)) = gui.click([512.9, 191.9], size)
+    else {
+        panic!("the first row of the slider should accept the click");
+    };
+    assert_eq!(value.to_bits(), 0x3c66c2b4);
+    gui.options.set_slider(Setting::Sensitivity, value);
+    assert!(!gui.drag_slider([1000., 900.], size));
+    assert_eq!(gui.options.sensitivity, value);
+    gui.sample_sensitivity_drag([1000., 900.], size);
+    assert_eq!(gui.options.sensitivity, 1.);
+    gui.sample_sensitivity_drag([0., -25.], size);
+    assert_eq!(gui.options.sensitivity, 0.);
+    assert!(!gui.release_slider(), "releasing sensitivity does not save");
+    gui.sample_sensitivity_drag([1000., 900.], size);
+    assert_eq!(gui.options.sensitivity, 0.);
+
+    gui.options.set_slider(Setting::Sensitivity, 0.1234);
+    let mesh = gui.build(size, [512., 200.], &[6; 256], None);
+    assert!(mesh.vertices.iter().any(|vertex| {
+        vertex.position == [546., 192., 0.] && vertex.uv == [0., 66. / 256.] && vertex.mode == 4.
+    }));
+
+    assert_eq!(
+        gui.click([512., 191.], size),
+        Some(Action::SetSlider(Setting::Sensitivity, value))
+    );
+    gui.screen = Screen::Error;
+    gui.sample_sensitivity_drag([1000., 900.], size);
+    assert_eq!(gui.options.sensitivity, 0.1234);
+    assert!(gui.active_slider.is_none());
+}
+
 #[test]
 fn video_settings_live_toggle() {
     use crate::settings::Setting;
@@ -1329,7 +1372,7 @@ fn video_settings_live_toggle() {
         );
         assert_eq!(
             gui.click([80., 60.], (320, 240)),
-            Some(Action::SetSlider(Setting::Brightness, 5000))
+            Some(Action::SetSlider(Setting::Brightness, 0.5))
         );
         assert!(gui.release_slider());
         assert_eq!(
@@ -1338,7 +1381,7 @@ fn video_settings_live_toggle() {
         );
         assert_eq!(
             gui.click([9., 36.], (320, 240)),
-            Some(Action::SetSlider(Setting::CloudHeight, 0))
+            Some(Action::SetSlider(Setting::CloudHeight, 0.))
         );
         assert!(gui.drag_slider([400., 36.], (320, 240)));
         assert_eq!(gui.options.cloud_height, 256);

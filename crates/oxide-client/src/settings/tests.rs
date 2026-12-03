@@ -401,6 +401,37 @@ fn chat_and_zoom_keep_bindings() -> Result<()> {
     Ok(())
 }
 #[test]
+fn sensitivity_matches_beta_labels_gain_and_saved_precision() -> Result<()> {
+    let path = std::env::temp_dir().join(format!("oxide-sensitivity-{}.txt", std::process::id()));
+    let mut options = Settings::default();
+    let setting = Setting::Sensitivity;
+    assert_eq!(options.slider(setting), Some(0.5));
+    // Beta 1.7.3 Java labels and gains for these slider positions.
+    for (value, label, gain_bits) in [
+        (0., "Sensitivity: *yawn*", 0x3d83126f),
+        (2. / 142., "Sensitivity: 2%", 0x3d946610),
+        (37. / 142., "Sensitivity: 52%", 0x3eb9548f),
+        (0.5, "Sensitivity: 100%", 0x3f800000),
+        (1., "Sensitivity: HYPERSPEED!!!", 0x4083126f),
+    ] {
+        options.set_slider(setting, value);
+        assert_eq!(options.label(setting), label);
+        assert_eq!((options.mouse_factor() as f32).to_bits(), gain_bits);
+    }
+
+    std::fs::write(&path, "sensitivity:1\n")?;
+    let mut options = Settings::load(&path);
+    assert_eq!(options.slider(setting), Some(0.005));
+    for value in [2. / 142., 1.] {
+        options.set_slider(setting, value);
+        options.save(&path)?;
+        assert_eq!(Settings::load(&path).slider(setting), Some(value));
+    }
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
 fn fov_slider_limits_and_saved_value() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-fov-{}.txt", std::process::id()));
     let mut options = Settings::default();

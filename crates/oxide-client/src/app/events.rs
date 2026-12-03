@@ -33,6 +33,7 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
+                self.gui.cancel_sensitivity_drag();
                 let was_drawable = self.drawable();
                 self.surface_sized = size.width > 0 && size.height > 0;
                 if let Some(renderer) = &mut self.renderer {

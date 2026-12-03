@@ -564,6 +564,7 @@ impl App {
             let ui_started = Instant::now();
             let size = self.window.as_ref().unwrap().inner_size();
             let size = (size.width, size.height);
+            self.gui.sample_sensitivity_drag(self.cursor, size);
             if self.gui.screen == gui::Screen::Multiplayer {
                 self.gui.clamp_server_scroll(size);
                 renderer.sync_server_icons(

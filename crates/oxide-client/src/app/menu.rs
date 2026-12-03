@@ -329,8 +329,17 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) -> Result<()> {
         use gui::{Action, Screen};
-        if !matches!(action, Action::SetSlider(..)) && self.gui.release_slider() {
-            self.persist_options();
+        if !matches!(action, Action::SetSlider(..)) {
+            let save_on_release = self.gui.release_slider();
+            // GuiOptions.actionPerformed: these buttons save the current options.
+            let save_from_options = self.gui.screen == Screen::Options
+                && matches!(
+                    action,
+                    Action::VideoSettings | Action::Controls | Action::SettingsDone
+                );
+            if save_on_release || save_from_options {
+                self.persist_options();
+            }
         }
         match action {
             Action::OpenChatLink => {
@@ -593,9 +602,7 @@ impl App {
             }
             Action::SetSlider(setting, value) => {
                 let lighting = (self.gui.options.fancy, self.gui.options.smooth_lighting);
-                self.gui
-                    .options
-                    .set_slider(setting, f32::from(value) / 10000.);
+                self.gui.options.set_slider(setting, value);
                 self.apply_options(
                     lighting != (self.gui.options.fancy, self.gui.options.smooth_lighting),
                 );

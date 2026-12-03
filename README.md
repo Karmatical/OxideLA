@@ -76,6 +76,8 @@ folder, and they play as they arrive.
 | F1, F2, F3, F5 | Hide HUD, screenshot, debug screen, camera view |
 
 Keys can be changed under **Options > Controls**. Game controllers work too.
+The **Sensitivity** slider under **Options** matches Beta 1.7.3 Java's mouse
+look curve and ranges from **\*yawn\*** to **HYPERSPEED!!!**.
 
 ## Development checks
 

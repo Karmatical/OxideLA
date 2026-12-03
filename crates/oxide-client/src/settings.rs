@@ -405,7 +405,7 @@ pub struct Settings {
     pub music: u8,
     pub sound: u8,
     pub invert_mouse: bool,
-    pub sensitivity: u16,
+    pub sensitivity: f32,
     pub difficulty: u8,
     pub fancy: bool,
     pub render_distance: u8,
@@ -512,7 +512,7 @@ impl Default for Settings {
             music: 100,
             sound: 100,
             invert_mouse: false,
-            sensitivity: 100,
+            sensitivity: 0.5,
             difficulty: 2,
             fancy: true,
             render_distance: 0,
@@ -627,7 +627,7 @@ impl Settings {
         match setting {
             Setting::Music => Some(f32::from(self.music) / 100.),
             Setting::Sound => Some(f32::from(self.sound) / 100.),
-            Setting::Sensitivity => Some(f32::from(self.sensitivity) / 200.),
+            Setting::Sensitivity => Some(self.sensitivity),
             Setting::ChatScale => Some(f32::from(self.chat_scale) / 100. - 0.5),
             Setting::ChatOpacity => Some(f32::from(self.chat_opacity) / 100.),
             Setting::ChatFocusedHeight => Some(f32::from(self.chat_focused_height - 20) / 160.),
@@ -652,7 +652,7 @@ impl Settings {
         match setting {
             Setting::Music => self.music = (value * 100.).round() as u8,
             Setting::Sound => self.sound = (value * 100.).round() as u8,
-            Setting::Sensitivity => self.sensitivity = (value * 200.).round() as u16,
+            Setting::Sensitivity => self.sensitivity = value,
             Setting::ChatScale => self.chat_scale = 50 + (value * 100.).round() as u8,
             Setting::ChatOpacity => self.chat_opacity = (value * 100.).round() as u8,
             Setting::ChatFocusedHeight => {
@@ -690,7 +690,9 @@ impl Settings {
         [15, 9, 11, 13][usize::from(self.chunk_budget.min(3))]
     }
     pub fn mouse_factor(&self) -> f64 {
-        (f64::from(self.sensitivity) / 200. * 0.6 + 0.2).powi(3) * 8.
+        // EntityRenderer.updateCameraAndRender: evaluate the cubic gain in float precision.
+        let base = self.sensitivity * 0.6 + 0.2;
+        f64::from(base * base * base * 8.)
     }
     pub fn label(&self, setting: Setting) -> String {
         use Setting::*;
@@ -779,14 +781,11 @@ impl Settings {
                 }
             ),
             InvertMouse => format!("Invert mouse: {}", on(self.invert_mouse)),
-            Sensitivity => format!(
-                "Sensitivity: {}",
-                match self.sensitivity {
-                    0 => "*yawn*".into(),
-                    200 => "HYPERSPEED!!!".into(),
-                    value => format!("{value}%"),
-                }
-            ),
+            Sensitivity => match self.sensitivity {
+                0. => "Sensitivity: *yawn*".into(),
+                1. => "Sensitivity: HYPERSPEED!!!".into(),
+                value => format!("Sensitivity: {}%", (value * 200.) as u32),
+            },
             Difficulty => format!(
                 "Difficulty: {}",
                 ["Peaceful", "Easy", "Normal", "Hard"][self.difficulty as usize]
@@ -955,7 +954,7 @@ impl Settings {
                 }
             }
             InvertMouse => self.invert_mouse = !self.invert_mouse,
-            Sensitivity => self.sensitivity = (self.sensitivity + 10) % 210,
+            Sensitivity => {}
             Difficulty => self.difficulty = (self.difficulty + 1) % 4,
             Graphics => self.fancy = !self.fancy,
             RenderDistance => self.render_distance = (self.render_distance + 1) % 4,
@@ -1119,7 +1118,18 @@ impl Settings {
         }
         number!(music, 100);
         number!(sound, 100);
-        number!(sensitivity, 200);
+        if let Some(value) = values
+            .get("mouse_sensitivity")
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+        {
+            s.sensitivity = value.clamp(0., 1.);
+        } else if let Some(percent) = values
+            .get("sensitivity")
+            .and_then(|v| v.parse::<u16>().ok())
+        {
+            s.sensitivity = f32::from(percent.min(200)) / 200.;
+        }
         number!(difficulty, 3);
         number!(render_distance, 3);
         number!(gui_scale, 4);
@@ -1284,13 +1294,14 @@ impl Settings {
         let mut values = read(path);
         values.remove("december_snow");
         values.remove("hydra_flight_bindings");
+        values.remove("sensitivity");
+        values.insert("mouse_sensitivity".into(), self.sensitivity.to_string());
         values.insert("oxide_flight_bindings".into(), "true".into());
         macro_rules! put {($($field:ident),*)=>{$(values.insert(stringify!($field).into(),self.$field.to_string());)*};}
         put!(
             music,
             sound,
             invert_mouse,
-            sensitivity,
             difficulty,
             fancy,
             render_distance,
