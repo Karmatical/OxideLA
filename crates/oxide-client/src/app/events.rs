@@ -84,6 +84,11 @@ impl ApplicationHandler for App {
             WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::EmoteEditor => {
                 self.import_emote_file(&path);
             }
+            // A jar dropped on Oxide Settings has the pets' textures.
+            #[cfg(not(target_arch = "wasm32"))]
+            WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::OxideSettings => {
+                self.import_pet_textures(&path);
+            }
             WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::Singleplayer => {
                 if let Err(error) = self.start_world_import(Some(path)) {
                     self.gui.settings_error = format!("Import failed: {error:#}");

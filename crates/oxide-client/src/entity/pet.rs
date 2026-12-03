@@ -1,0 +1,1135 @@
+//! Pets: an animal that keeps the local player company.
+//!
+//! The first is the cat, as release 1.6.4 has it: EntityOcelot's four coats, its size and its
+//! speeds, drawn by `entity_mesh` as ModelOcelot and RenderOcelot draw it. The others are
+//! Beta's own farm animals: a pig, a sheep, a cow and a chicken. A pet is this client's own: it
+//! is chosen under Options > Oxide Settings, no server knows of it and, for now, nobody else
+//! sees it. It is an ordinary tracked entity all the same, moved through the updates a
+//! server's entities are moved through, so that a pet another client announces can later be
+//! shown the same way.
+//!
+//! A pet follows its owner as a tamed cat does (EntityAIFollowOwner): it walks after them,
+//! runs when they get ahead, swims, jumps up a block and, left far behind or stuck, appears
+//! beside them again. A cat creeps along beside a sneaking owner and sits beside one who stays
+//! put. A young pet is drawn as release 1.6.4's models draw a young animal.
+//!
+//! The mini ghast is Beta's ghast at a fraction of its size. It does not walk: it flies after
+//! its owner and hovers beside them, bobbing, and rises over what is in its way.
+//!
+//! Four are the Aether mod's animals, drawn as its models draw them: the phyg (a flying pig)
+//! and the flying cow, which are mini and fly as the ghast does, the sheepuff and the
+//! aerbunny, which puff up and float down when they fall. Their textures are the mod's own and
+//! are read from `pets/aether` (`Sheet`), where `import_textures` copies them from its ZIP.
+//!
+//! A pet can have a name, shown over it as a player's is. `&` before a color's digit colors
+//! what follows (`name_text`).
+//!
+//! Textures. Minecraft's own are not in the source tree. A coat is read from
+//! `pets/cat/{ocelot,black,red,siamese}.png` in the data folder: ModelOcelot's sheet, twice as
+//! wide as it is high. `import_textures` copies them out of a Minecraft jar or a resource pack,
+//! and the first time a pet is shown they are looked for in the launcher's installed versions.
+//! A coat without a file is drawn from a plain one made here.
+
+use crate::{
+    emote::model::Texture,
+    entities::{Entities, Kind, Metadata, Update, shortest_turn},
+    geometry::BoundingBox,
+    terrain::Terrain,
+};
+use anyhow::{Context, Result, ensure};
+use glam::{DVec3, IVec3};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use web_time::{Duration, Instant};
+
+/// EntityOcelot's entity id in the releases that have it.
+pub const CAT: u8 = 98;
+/// The mini ghast's id: this client's own, which no Minecraft entity has. It is drawn as
+/// Beta's ghast is, a fraction of the size.
+pub const MINI_GHAST: u8 = 156;
+/// The Aether mod's animals, with ids that are this client's own too: the phyg, the flying
+/// cow, the sheepuff and the aerbunny.
+pub const PHYG: u8 = 157;
+pub const FLYING_COW: u8 = 158;
+pub const SHEEPUFF: u8 = 159;
+pub const AERBUNNY: u8 = 160;
+/// How large the phyg and the flying cow are drawn against the pig and the cow.
+pub const MINI: f32 = 0.5;
+
+/// A texture of the Aether mod's that a pet is drawn from, 64 by 32 each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sheet {
+    Phyg,
+    FlyingCow,
+    /// The wings of both.
+    Wings,
+    Sheepuff,
+    SheepuffWool,
+    Aerbunny,
+}
+
+impl Sheet {
+    pub const ALL: [Self; 6] = [
+        Self::Phyg,
+        Self::FlyingCow,
+        Self::Wings,
+        Self::Sheepuff,
+        Self::SheepuffWool,
+        Self::Aerbunny,
+    ];
+
+    /// The texture's file name, as the mod has it under `aether/mobs`.
+    fn file(self) -> &'static str {
+        [
+            "Mob_FlyingPigBase.png",
+            "Mob_FlyingCowBase.png",
+            "Mob_FlyingPigWings.png",
+            "sheepuff.png",
+            "sheepuff_fur.png",
+            "aerbunny.png",
+        ][self as usize]
+    }
+
+    /// Where the mod's ZIP keeps it, and a jar the mod was put into.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn archive_names(self) -> [String; 2] {
+        [
+            format!("Jar/aether/mobs/{}", self.file()),
+            format!("aether/mobs/{}", self.file()),
+        ]
+    }
+
+    /// The color of the plain sheet drawn when the mod's own is not there.
+    fn color(self) -> [u8; 3] {
+        [
+            [240, 165, 162],
+            [108, 78, 58],
+            [246, 246, 250],
+            [226, 214, 196],
+            [250, 250, 250],
+            [196, 222, 246],
+        ][self as usize]
+    }
+}
+
+/// A cat's coat, in EntityOcelot.getTameSkin's order: its number is DataWatcher 18.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Coat {
+    Ocelot,
+    #[default]
+    Tuxedo,
+    Tabby,
+    Siamese,
+}
+
+impl Coat {
+    pub const ALL: [Self; 4] = [Self::Ocelot, Self::Tuxedo, Self::Tabby, Self::Siamese];
+
+    pub fn from_index(index: u8) -> Self {
+        Self::ALL[usize::from(index) % Self::ALL.len()]
+    }
+
+    fn key(self) -> &'static str {
+        ["ocelot", "tuxedo", "tabby", "siamese"][self as usize]
+    }
+
+    fn label(self) -> &'static str {
+        ["Ocelot", "Tuxedo Cat", "Tabby Cat", "Siamese Cat"][self as usize]
+    }
+
+    /// The texture's file name, as RenderOcelot names it.
+    fn file(self) -> &'static str {
+        ["ocelot.png", "black.png", "red.png", "siamese.png"][self as usize]
+    }
+
+    /// Where a jar or a resource pack keeps the texture: release 1.6 and later, then 1.2 to 1.5.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn archive_names(self) -> [String; 2] {
+        [
+            format!("assets/minecraft/textures/entity/cat/{}", self.file()),
+            format!(
+                "mob/{}",
+                [
+                    "ozelot.png",
+                    "cat_black.png",
+                    "cat_red.png",
+                    "cat_siamese.png"
+                ][self as usize]
+            ),
+        ]
+    }
+}
+
+/// The pet chosen in the options.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pet {
+    #[default]
+    None,
+    Cat(Coat),
+    Pig,
+    Sheep,
+    Cow,
+    Chicken,
+    Ghast,
+    Phyg,
+    FlyingCow,
+    Sheepuff,
+    Aerbunny,
+}
+
+impl Pet {
+    /// The Pet button's cycle.
+    const CYCLE: [Self; 14] = [
+        Self::None,
+        Self::Cat(Coat::Tuxedo),
+        Self::Cat(Coat::Tabby),
+        Self::Cat(Coat::Siamese),
+        Self::Cat(Coat::Ocelot),
+        Self::Pig,
+        Self::Sheep,
+        Self::Cow,
+        Self::Chicken,
+        Self::Ghast,
+        Self::Phyg,
+        Self::FlyingCow,
+        Self::Sheepuff,
+        Self::Aerbunny,
+    ];
+
+    /// The name the options file keeps.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Cat(coat) => coat.key(),
+            Self::Pig => "pig",
+            Self::Sheep => "sheep",
+            Self::Cow => "cow",
+            Self::Chicken => "chicken",
+            Self::Ghast => "ghast",
+            Self::Phyg => "phyg",
+            Self::FlyingCow => "flying_cow",
+            Self::Sheepuff => "sheepuff",
+            Self::Aerbunny => "aerbunny",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        Self::CYCLE
+            .into_iter()
+            .find(|pet| pet.key() == key)
+            .unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "OFF",
+            Self::Cat(coat) => coat.label(),
+            Self::Pig => "Pig",
+            Self::Sheep => "Sheep",
+            Self::Cow => "Cow",
+            Self::Chicken => "Chicken",
+            Self::Ghast => "Mini Ghast",
+            Self::Phyg => "Flying Pig",
+            Self::FlyingCow => "Flying Cow",
+            Self::Sheepuff => "Sheepuff",
+            Self::Aerbunny => "Aerbunny",
+        }
+    }
+
+    /// The mob that draws it: EntityOcelot's id for a cat, Beta's own for the others.
+    fn mob(self) -> Option<u8> {
+        Some(match self {
+            Self::None => return None,
+            Self::Cat(_) => CAT,
+            Self::Pig => 90,
+            Self::Sheep => 91,
+            Self::Cow => 92,
+            Self::Chicken => 93,
+            Self::Ghast => MINI_GHAST,
+            Self::Phyg => PHYG,
+            Self::FlyingCow => FLYING_COW,
+            Self::Sheepuff => SHEEPUFF,
+            Self::Aerbunny => AERBUNNY,
+        })
+    }
+
+    /// Whether it flies beside its owner rather than walking after them.
+    fn flies(self) -> bool {
+        matches!(self, Self::Ghast | Self::Phyg | Self::FlyingCow)
+    }
+
+    /// Whether it floats down when it falls: EntityChicken's flutter, and the puffed-up
+    /// sheepuff's and aerbunny's.
+    fn floats(self) -> bool {
+        matches!(self, Self::Chicken | Self::Sheepuff | Self::Aerbunny)
+    }
+
+    /// Half its width and its height, as the entity's setSize has them (a chicken's from
+    /// release 1.6.4, where it is as tall as it is drawn); a young animal is half the size.
+    fn size(self, young: bool) -> (f64, f64) {
+        let (width, height) = match self {
+            Self::None | Self::Cat(_) => (0.6, 0.8),
+            Self::Pig => (0.9, 0.9),
+            Self::Sheep | Self::Cow => (0.9, 1.3),
+            Self::Chicken => (0.3, 0.7),
+            // Its body and what hangs under it, at `GHAST_SCALE`.
+            Self::Ghast => (0.6, 0.9),
+            // A pig and a cow at `MINI`.
+            Self::Phyg => (0.45, 0.5),
+            Self::FlyingCow => (0.45, 0.7),
+            Self::Sheepuff => (0.9, 1.3),
+            Self::Aerbunny => (0.4, 0.5),
+        };
+        let scale = if young { 0.5 } else { 1. };
+        (width / 2. * scale, height * scale)
+    }
+
+    /// How far over its feet its name is drawn: a little over the top of its model, which for
+    /// a young animal is its full-sized head, set lower.
+    pub fn name_height(self, young: bool) -> f32 {
+        // The model's top in its pixels, grown and young; a cat is drawn four fifths the size.
+        let (grown, small) = match self {
+            Self::None | Self::Cat(_) => (9.6, 6.),
+            Self::Pig => (16., 12.),
+            Self::Sheep => (22.6, 14.6),
+            Self::Cow => (26., 18.),
+            Self::Chicken => (15., 10.),
+            // 24 pixels of a model drawn at `GHAST_SCALE`.
+            Self::Ghast => (14.4, 9.6),
+            Self::Phyg => (10., 9.),
+            Self::FlyingCow => (13., 10.),
+            Self::Sheepuff => (22.6, 14.6),
+            Self::Aerbunny => (14., 8.4),
+        };
+        (if young { small } else { grown }) / 16. + 0.45
+    }
+
+    pub fn next(self) -> Self {
+        let at = Self::CYCLE.iter().position(|pet| *pet == self).unwrap_or(0);
+        Self::CYCLE[(at + 1) % Self::CYCLE.len()]
+    }
+}
+
+/// The longest name, counted as typed: the color codes too.
+pub const NAME_LENGTH: usize = 32;
+
+/// A name as the options keep it: what can be typed, no longer than `NAME_LENGTH`.
+pub fn clean_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .filter(|c| !c.is_control() && *c != '\u{a7}')
+        .take(NAME_LENGTH)
+        .collect()
+}
+
+/// A name as it is drawn. `&` before a color's digit (`0` to `9`, `a` to `f`) colors what
+/// follows, as the section sign does in chat, and `&r` goes back to white; any other `&` is
+/// itself.
+pub fn name_text(name: &str) -> String {
+    let mut text = String::new();
+    let name = clean_name(name);
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        let code = chars.peek().map(|code| code.to_ascii_lowercase());
+        match code {
+            Some(code) if c == '&' && (code.is_ascii_hexdigit() || code == 'r') => {
+                chars.next();
+                text.push('\u{a7}');
+                text.push(if code == 'r' { 'f' } else { code });
+            }
+            _ => text.push(c),
+        }
+    }
+    text
+}
+
+/// Where the pets' textures are read from.
+pub fn folder() -> PathBuf {
+    crate::settings::root().join("pets")
+}
+
+static TEXTURES: Mutex<Option<[Arc<Texture>; 4]>> = Mutex::new(None);
+
+/// A coat's texture, read the first time one is asked for.
+pub fn texture(coat: Coat) -> Arc<Texture> {
+    let mut textures = TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+    textures.get_or_insert_with(load_textures)[coat as usize].clone()
+}
+
+static SHEETS: Mutex<Option<[Arc<Texture>; 6]>> = Mutex::new(None);
+
+/// One of the Aether mod's textures, read the first time one is asked for: the mod's own from
+/// `pets/aether`, or a plain sheet of the animal's color.
+pub fn sheet(sheet: Sheet) -> Arc<Texture> {
+    let mut sheets = SHEETS.lock().unwrap_or_else(|e| e.into_inner());
+    sheets.get_or_insert_with(|| {
+        Sheet::ALL.map(|sheet| {
+            // Tests draw the plain sheets: they do not read the player's data folder.
+            let path = folder().join("aether").join(sheet.file());
+            let bytes = (!cfg!(test)).then(|| crate::fs::read(&path).ok()).flatten();
+            match bytes.as_deref().map(wide_texture) {
+                Some(Ok(texture)) => texture,
+                Some(Err(error)) => {
+                    eprintln!("Pet texture skipped ({}): {error:#}", path.display());
+                    plain(sheet.color())
+                }
+                None => plain(sheet.color()),
+            }
+        })
+    })[sheet as usize]
+        .clone()
+}
+
+/// A 64 by 32 sheet of one color, a little darker in a scatter of its pixels.
+fn plain([r, g, b]: [u8; 3]) -> Arc<Texture> {
+    let image = image::RgbaImage::from_fn(64, 32, |x, y| {
+        let shade = if (x * 7 + y * 13) % 5 == 0 { 9 } else { 10 };
+        let dim = |c: u8| (u16::from(c) * shade / 10) as u8;
+        image::Rgba([dim(r), dim(g), dim(b), 255])
+    });
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("a sheet made here can be written");
+    Texture::from_png(&png).expect("a sheet made here can be read")
+}
+
+/// Forgets the textures, so files added to the folder show.
+#[cfg(not(target_arch = "wasm32"))]
+fn reload_textures() {
+    *TEXTURES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *SHEETS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+fn load_textures() -> [Arc<Texture>; 4] {
+    // Tests draw the coats made here: they neither read nor fill the player's data folder.
+    if cfg!(test) {
+        return Coat::ALL.map(drawn);
+    }
+    let folder = folder().join("cat");
+    #[cfg(not(target_arch = "wasm32"))]
+    if Coat::ALL
+        .iter()
+        .any(|coat| !folder.join(coat.file()).is_file())
+    {
+        discover(&self::folder());
+    }
+    Coat::ALL.map(|coat| {
+        let path = folder.join(coat.file());
+        let Ok(bytes) = crate::fs::read(&path) else {
+            return drawn(coat);
+        };
+        wide_texture(&bytes).unwrap_or_else(|error| {
+            eprintln!("Pet texture skipped ({}): {error:#}", path.display());
+            drawn(coat)
+        })
+    })
+}
+
+/// A model's texture from a PNG: a sheet 64 by 32 or a multiple of it, as ModelOcelot's and
+/// Beta's own are.
+fn wide_texture(bytes: &[u8]) -> Result<Arc<Texture>> {
+    let (width, height) =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png)
+            .into_dimensions()
+            .context("not a PNG")?;
+    ensure!(
+        width >= 64 && width == height * 2,
+        "a pet's texture is twice as wide as it is high (64 by 32); this is {width} by {height}"
+    );
+    Texture::from_png(bytes)
+}
+
+/// A plain coat for when the game's own texture is not there: each of ModelOcelot's boxes in
+/// the coat's colors, with eyes, a nose and the coat's markings.
+fn drawn(coat: Coat) -> Arc<Texture> {
+    use image::{Rgba, RgbaImage};
+    let [fur, marking, muzzle, socks, tail, eyes] = match coat {
+        Coat::Ocelot => [
+            [226, 186, 84],
+            [98, 66, 30],
+            [246, 234, 202],
+            [226, 186, 84],
+            [98, 66, 30],
+            [78, 150, 62],
+        ],
+        Coat::Tuxedo => [
+            [34, 34, 38],
+            [20, 20, 22],
+            [240, 240, 240],
+            [240, 240, 240],
+            [34, 34, 38],
+            [222, 200, 64],
+        ],
+        Coat::Tabby => [
+            [226, 140, 52],
+            [172, 92, 30],
+            [250, 236, 214],
+            [226, 140, 52],
+            [172, 92, 30],
+            [92, 160, 72],
+        ],
+        Coat::Siamese => [
+            [234, 222, 198],
+            [88, 64, 52],
+            [88, 64, 52],
+            [88, 64, 52],
+            [88, 64, 52],
+            [92, 150, 222],
+        ],
+    };
+    let mut image = RgbaImage::new(64, 32);
+    let mut fill = |x: u32, y: u32, w: u32, h: u32, [r, g, b]: [u8; 3]| {
+        for y in y..y + h {
+            for x in x..x + w {
+                image.put_pixel(x, y, Rgba([r, g, b, 255]));
+            }
+        }
+    };
+    // A box unfolded on the sheet is twice its width and depth across, its depth and height
+    // down. The boxes: head, nose, ears, body, both halves of the tail, a back and a front leg.
+    for (index, [u, v, w, h, d]) in [
+        [0, 0, 5, 4, 5],
+        [0, 24, 3, 2, 2],
+        [0, 10, 1, 1, 2],
+        [6, 10, 1, 1, 2],
+        [20, 0, 4, 16, 6],
+        [0, 15, 1, 8, 1],
+        [4, 15, 1, 8, 1],
+        [8, 13, 2, 6, 2],
+        [40, 0, 2, 10, 2],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let color = match index {
+            1 => muzzle,
+            2 | 3 => marking,
+            6 => tail,
+            _ => fur,
+        };
+        fill(u, v, 2 * (w + d), d + h, color);
+        match index {
+            // The body lies along its box's height: bands across the tabby, spots on the ocelot.
+            4 => {
+                for y in v..v + d + h {
+                    for x in u..u + 2 * (w + d) {
+                        let marked = match coat {
+                            Coat::Tabby => y % 4 == 0,
+                            Coat::Ocelot => (x * 7 + y * 13) % 11 == 0,
+                            _ => false,
+                        };
+                        if marked {
+                            fill(x, y, 1, 1, marking);
+                        }
+                    }
+                }
+            }
+            // Paws: the last two rows of a leg's sides.
+            7 | 8 => fill(u, v + d + h - 2, 2 * (w + d), 2, socks),
+            _ => {}
+        }
+    }
+    // The face is the head's front, five by four at (5, 5); the nose's front is at (2, 26).
+    fill(5, 6, 1, 1, eyes);
+    fill(9, 6, 1, 1, eyes);
+    fill(3, 26, 1, 1, [226, 140, 150]);
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("a coat made here can be written");
+    Texture::from_png(&png).expect("a coat made here can be read")
+}
+
+/// Copies the pets' textures out of an archive into the data folder, and has them read again:
+/// the cats' from a Minecraft jar (release 1.2 or later) or a resource pack, the Aether
+/// animals' from the Aether mod's ZIP or a jar it was put into. Returns how many it had.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn import_textures(source: &std::path::Path) -> Result<usize> {
+    let count = import_into(source, &folder())?;
+    reload_textures();
+    Ok(count)
+}
+
+/// `import_textures` into `folder`: the cats' into its `cat`, the Aether animals' into its
+/// `aether`.
+#[cfg(not(target_arch = "wasm32"))]
+fn import_into(source: &std::path::Path, folder: &std::path::Path) -> Result<usize> {
+    use std::io::Read;
+    let file = std::fs::File::open(source)
+        .with_context(|| format!("Could not open {}", source.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .with_context(|| format!("{} is not a jar or a ZIP", source.display()))?;
+    let wanted = Coat::ALL
+        .map(|coat| ("cat", coat.file(), coat.archive_names()))
+        .into_iter()
+        .chain(Sheet::ALL.map(|sheet| ("aether", sheet.file(), sheet.archive_names())));
+    let mut found = 0;
+    for (kind, file, names) in wanted {
+        for name in names {
+            let Ok(entry) = archive.by_name(&name) else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            // A sheet is a few kilobytes; nothing much larger is one.
+            if entry.take(4 << 20).read_to_end(&mut bytes).is_err() || wide_texture(&bytes).is_err()
+            {
+                continue;
+            }
+            let folder = folder.join(kind);
+            std::fs::create_dir_all(&folder)?;
+            std::fs::write(folder.join(file), bytes)?;
+            found += 1;
+            break;
+        }
+    }
+    ensure!(
+        found > 0,
+        "{} has no pet textures: the cats' are in Minecraft 1.2 and later, the Aether animals' in the Aether mod",
+        source.display()
+    );
+    Ok(found)
+}
+
+/// Whether a launcher's version is a release from 1.2 to 1.13: one with the cats as they were
+/// drawn before 1.14 painted them again.
+#[cfg(not(target_arch = "wasm32"))]
+fn classic_version(name: &str) -> bool {
+    name.strip_prefix("1.")
+        .and_then(|rest| rest.split('.').next())
+        .and_then(|minor| minor.parse::<u32>().ok())
+        .is_some_and(|minor| (2..=13).contains(&minor))
+}
+
+/// Looks for the textures in the versions the Minecraft launcher has installed, and copies
+/// them from the first that has every coat: a release with the older cats if there is one.
+#[cfg(not(target_arch = "wasm32"))]
+fn discover(pets: &std::path::Path) {
+    let home = |key: &str| std::env::var_os(key).map(PathBuf::from);
+    let games = [
+        home("APPDATA").map(|path| path.join(".minecraft")),
+        home("HOME").map(|path| path.join(".minecraft")),
+        home("HOME").map(|path| path.join("Library/Application Support/minecraft")),
+    ];
+    let mut jars: Vec<(bool, PathBuf)> = games
+        .into_iter()
+        .flatten()
+        .filter_map(|game| std::fs::read_dir(game.join("versions")).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let jar = entry.path().join(format!("{name}.jar"));
+            jar.is_file().then(|| (!classic_version(&name), jar))
+        })
+        .collect();
+    jars.sort();
+    for (_, jar) in jars {
+        if import_into(&jar, pets).is_ok_and(|count| count >= Coat::ALL.len()) {
+            println!("Pet textures: copied from {}", jar.display());
+            return;
+        }
+    }
+}
+
+/// The pet's id among its own entities.
+pub const ID: i32 = 1;
+const TICK: Duration = Duration::from_millis(50);
+/// EntityOcelot's movement speed; its follow task walks at 1.0 times it.
+const SPEED: f64 = 0.3;
+/// EntityOcelot.updateAITick: a cat moving at 0.6 sneaks, one at 1.33 sprints.
+const SNEAK: f64 = 0.6;
+const SPRINT: f64 = 1.33;
+/// EntityLiving's stepHeight: what is walked up without a jump.
+const STEP: f64 = 0.5;
+/// How far the owner gets before the pet comes after them, and how near it then comes. A tamed
+/// cat's own are 10 and 5 blocks; a pet that is only for show keeps closer.
+const FOLLOW_FROM: f64 = 3.5;
+const FOLLOW_TO: f64 = 2.;
+/// How far behind it starts to run, and how near it must be again to stop running.
+const RUN_FROM: f64 = 7.;
+const RUN_TO: f64 = 4.5;
+/// EntityAIFollowOwner: 12 blocks behind, it appears beside the owner.
+const TELEPORT: f64 = 12.;
+/// Ticks without getting anywhere before it appears beside the owner, and ticks at rest
+/// before it sits.
+const STUCK: u32 = 60;
+const SIT_AFTER: u32 = 120;
+
+/// The mini ghast's size against the 16-pixel block its model is made in (Beta's ghast is 4.5),
+/// grown and young.
+pub const GHAST_SCALE: (f32, f32) = (0.6, 0.4);
+/// How far over its owner's feet a pet that flies keeps, how far it bobs about that, and how
+/// far to their side it keeps: beside their shoulder, never over their head.
+const HOVER: f64 = 1.3;
+const BOB: f64 = 0.15;
+const KEEP: f64 = 1.75;
+
+/// What a pet follows: the local player.
+#[derive(Clone, Copy, Debug)]
+pub struct Owner {
+    pub feet: DVec3,
+    pub sneaking: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Gait {
+    Rest,
+    Sneak,
+    Walk,
+    Sprint,
+}
+
+/// The pet in the world: where it is and what it is doing, ticked 20 times a second.
+#[derive(Debug)]
+struct Body {
+    position: DVec3,
+    velocity: DVec3,
+    /// Where it looks, as Minecraft turns: radians, 0 toward +Z, and pitch down.
+    yaw: f32,
+    pitch: f32,
+    grounded: bool,
+    /// The last move ran into something at its sides.
+    blocked: bool,
+    gait: Gait,
+    sitting: bool,
+    resting: u32,
+    stuck: u32,
+    /// Where the entity that draws it was last sent.
+    sent: DVec3,
+}
+
+/// The local player's pet and the entities that draw it.
+#[derive(Default)]
+pub struct Companion {
+    pub entities: Entities,
+    body: Option<Body>,
+    /// When the next tick is due.
+    tick: Option<Instant>,
+}
+
+fn bounds(position: DVec3, half: f64, height: f64) -> BoundingBox {
+    BoundingBox {
+        min: position - DVec3::new(half, 0., half),
+        max: position + DVec3::new(half, height, half),
+    }
+}
+
+/// The blocks' boxes a move through `region` may touch.
+fn obstacles(terrain: &Terrain, region: BoundingBox) -> Vec<BoundingBox> {
+    let min = region.min.floor().as_ivec3() - IVec3::ONE;
+    let max = region.max.floor().as_ivec3() + IVec3::ONE;
+    let mut boxes = Vec::new();
+    for x in min.x..=max.x {
+        for y in min.y.max(0)..=max.y.min(127) {
+            for z in min.z..=max.z {
+                boxes.extend(terrain.collision(IVec3::new(x, y, z)));
+            }
+        }
+    }
+    boxes
+}
+
+/// The yaw that looks along `direction`.
+fn yaw_toward(direction: DVec3) -> f32 {
+    (direction.z.atan2(direction.x) - std::f64::consts::FRAC_PI_2) as f32
+}
+
+/// Somewhere to stand beside the owner, nearest first: within two blocks and a block up or
+/// down, on a floor, clear of blocks and liquid. EntityAIFollowOwner looks the same way, so an
+/// owner in the air has no such place. One that flies needs no floor, only room.
+fn spot_near(
+    terrain: &Terrain,
+    feet: DVec3,
+    half: f64,
+    height: f64,
+    flying: bool,
+) -> Option<DVec3> {
+    let base = feet.floor().as_ivec3();
+    let mut best: Option<(i32, DVec3)> = None;
+    for dx in -2..=2_i32 {
+        for dz in -2..=2_i32 {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            for dy in [0, -1, 1] {
+                let cell = base + IVec3::new(dx, dy, dz);
+                let rank = (dx * dx + dz * dz) * 4 + dy.abs();
+                if best.is_some_and(|(least, _)| least <= rank) {
+                    continue;
+                }
+                // The floor: the top of what is under the cell, a slab's or a whole block's.
+                let floor = terrain
+                    .collision(cell - IVec3::Y)
+                    .map(|b| b.max.y)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let level = f64::from(cell.y);
+                if !flying && (floor < level - STEP - 1e-6 || floor > level + 1e-6) {
+                    continue;
+                }
+                let floor = if flying { level } else { floor };
+                let position = DVec3::new(f64::from(cell.x) + 0.5, floor, f64::from(cell.z) + 0.5);
+                let bb = bounds(position, half, height);
+                if terrain.area_loaded(bb.min, bb.max)
+                    && (flying || !crate::movement_environment::any_liquid(terrain, bb))
+                    && !obstacles(terrain, bb).iter().any(|b| b.intersects(bb))
+                {
+                    best = Some((rank, position));
+                }
+            }
+        }
+    }
+    best.map(|(_, position)| position)
+}
+
+impl Body {
+    fn new(position: DVec3, owner: Owner) -> Self {
+        Self {
+            position,
+            // A tick of gravity already, so that its first move finds the floor it is on.
+            velocity: DVec3::NEG_Y * 0.08,
+            yaw: yaw_toward(owner.feet - position),
+            pitch: 0.,
+            grounded: true,
+            blocked: false,
+            gait: Gait::Rest,
+            sitting: false,
+            resting: 0,
+            stuck: 0,
+            sent: position,
+        }
+    }
+
+    /// One tick. Returns whether it appeared somewhere else rather than moving there.
+    /// The tick of a pet that flies: no ground under it and no gravity. Its place is beside its
+    /// owner, `KEEP` to their side at the height of their shoulder: it is drawn to that from
+    /// further out and pushed back to it from nearer in, and it brakes as it arrives, so that
+    /// it neither flies into its owner nor comes to rest over their head.
+    fn fly(&mut self, pet: Pet, young: bool, owner: Owner, terrain: &Terrain) -> bool {
+        let (half, height) = pet.size(young);
+        let bb = bounds(self.position, half, height);
+        let loaded = terrain.area_loaded(bb.min - DVec3::ONE, bb.max + DVec3::ONE);
+        let hover = owner.feet + DVec3::Y * HOVER;
+        let to_owner = hover - self.position;
+        let distance = to_owner.length();
+        if !loaded || distance > TELEPORT || self.stuck > STUCK {
+            if let Some(spot) = spot_near(terrain, hover, half, height, true) {
+                *self = Self::new(spot, owner);
+                return true;
+            }
+            if !loaded {
+                return false;
+            }
+            self.stuck = 0;
+        }
+        let across = to_owner.x.hypot(to_owner.z);
+        // How far outside its place it is; inside it, less than nothing.
+        let error = across - KEEP;
+        let follow = error
+            > if self.gait == Gait::Rest {
+                FOLLOW_FROM - KEEP
+            } else {
+                0.25
+            };
+        self.gait = if !follow {
+            Gait::Rest
+        } else if distance > RUN_FROM || (self.gait == Gait::Sprint && distance > RUN_TO) {
+            Gait::Sprint
+        } else {
+            Gait::Walk
+        };
+        // Its age, which the bob goes by.
+        self.resting = self.resting.wrapping_add(1);
+        let turn = if follow { 30_f32 } else { 10. }.to_radians();
+        self.yaw += shortest_turn(self.yaw, yaw_toward(to_owner)).clamp(-turn, turn);
+        self.pitch = 0.;
+        // The way to its owner; right over or under them, the way it faces.
+        let inward = if across > 1e-3 {
+            DVec3::new(to_owner.x, 0., to_owner.z) / across
+        } else {
+            let yaw = f64::from(self.yaw);
+            DVec3::new(-yaw.sin(), 0., yaw.cos())
+        };
+        // It is pulled as a weight on a spring is, no harder than lets it keep up with a
+        // walking owner, or catch up when it is far behind; it is pushed away harder than
+        // that, as fast as an owner walks into it.
+        let limit = if self.gait == Gait::Sprint {
+            0.04
+        } else {
+            0.022
+        };
+        let pull = if error < 0. {
+            error * 0.15
+        } else {
+            error * 0.02
+        };
+        self.velocity += inward * pull.clamp(-0.08, limit);
+        // It is drawn toward its height the same way, and over what stops it.
+        let bob = (f64::from(self.resting) * 0.1).sin() * BOB;
+        self.velocity.y += ((to_owner.y + bob) * 0.02).clamp(-0.03, 0.03);
+        if follow && self.blocked {
+            self.velocity.y += 0.03;
+        }
+        let delta = self.velocity;
+        let boxes = obstacles(terrain, bb.expand(delta));
+        let (_, moved) = crate::player::clip(bb, delta, &boxes);
+        self.position += moved;
+        self.blocked = moved.x != delta.x || moved.z != delta.z;
+        self.grounded = false;
+        for axis in 0..3 {
+            if moved[axis] != delta[axis] {
+                self.velocity[axis] = 0.;
+            }
+        }
+        // The air slows it as it slows EntityFlying, by 0.91; near its place it brakes.
+        let drag = if error < 1.5 { 0.8 } else { 0.91 };
+        self.velocity *= DVec3::new(drag, 0.91, drag);
+        self.stuck = if follow && moved.length() < 0.01 {
+            self.stuck + 1
+        } else {
+            0
+        };
+        false
+    }
+
+    fn tick(&mut self, pet: Pet, young: bool, owner: Owner, terrain: &Terrain) -> bool {
+        if pet.flies() {
+            return self.fly(pet, young, owner, terrain);
+        }
+        let (half, height) = pet.size(young);
+        let cat = matches!(pet, Pet::Cat(_));
+        let bb = bounds(self.position, half, height);
+        let loaded = terrain.area_loaded(bb.min - DVec3::ONE, bb.max + DVec3::ONE);
+        let to_owner = owner.feet - self.position;
+        let distance = to_owner.length();
+        if !loaded || distance > TELEPORT || self.position.y < -8. || self.stuck > STUCK {
+            if let Some(spot) = spot_near(terrain, owner.feet, half, height, false) {
+                *self = Self::new(spot, owner);
+                return true;
+            }
+            // Nowhere beside the owner yet: it waits where the world has not arrived, and
+            // keeps walking otherwise.
+            if !loaded {
+                return false;
+            }
+            self.stuck = 0;
+        }
+        let wet = crate::movement_environment::water_current(terrain, bb).0;
+        let follow = distance
+            > if self.gait == Gait::Rest {
+                FOLLOW_FROM
+            } else {
+                FOLLOW_TO
+            };
+        self.gait = if !follow {
+            Gait::Rest
+        } else if distance > RUN_FROM || (self.gait == Gait::Sprint && distance > RUN_TO) {
+            Gait::Sprint
+        } else if owner.sneaking && cat {
+            Gait::Sneak
+        } else {
+            Gait::Walk
+        };
+        if follow || wet || !self.grounded {
+            self.sitting = false;
+            self.resting = 0;
+        } else {
+            self.resting += 1;
+            self.sitting |= cat && self.resting > SIT_AFTER;
+        }
+        // It looks at its owner, and so along its way: EntityMoveHelper turns a mob 30 degrees
+        // a tick, EntityAIWatchClosest's look 10.
+        let turn = if follow { 30_f32 } else { 10. }.to_radians();
+        self.yaw += shortest_turn(self.yaw, yaw_toward(to_owner)).clamp(-turn, turn);
+        // The owner's eyes from its own, no further up or down than getVerticalFaceSpeed's 40.
+        let rise = to_owner.y + 1.62 - height * 0.8;
+        let pitch = -(rise.atan2(to_owner.x.hypot(to_owner.z)) as f32);
+        self.pitch += (pitch.clamp(-40_f32.to_radians(), 40_f32.to_radians()) - self.pitch) * 0.3;
+
+        // EntityLiving.moveEntityWithHeading, with the block under it as slippery as most.
+        let friction = if self.grounded { 0.6 * 0.91 } else { 0.91 };
+        if follow {
+            let speed = SPEED
+                * match self.gait {
+                    Gait::Sneak => SNEAK,
+                    Gait::Sprint => SPRINT,
+                    _ => 1.,
+                };
+            // moveFlying: its own speed on the ground, jumpMovementFactor in the air and in water.
+            let push = if self.grounded && !wet { speed } else { 0.02 };
+            let along = DVec3::new(to_owner.x, 0., to_owner.z).normalize_or_zero();
+            self.velocity += along * speed * push;
+        }
+        if wet {
+            // EntityAISwimming keeps its head up.
+            self.velocity.y += 0.04;
+        } else if self.grounded && follow && self.blocked {
+            // EntityLiving.jump.
+            self.velocity.y = 0.42;
+        }
+        let delta = self.velocity;
+        let boxes = obstacles(terrain, bb.expand(delta).expand(DVec3::Y * STEP));
+        let (_, mut moved) = crate::player::clip(bb, delta, &boxes);
+        // Entity.moveEntity: stopped at its sides while on the ground, it tries again half a
+        // block higher, which takes it up a slab or a stair.
+        if (moved.x != delta.x || moved.z != delta.z)
+            && (self.grounded || (delta.y < 0. && moved.y != delta.y))
+        {
+            let (raised, up) = crate::player::clip(bb, DVec3::new(delta.x, STEP, delta.z), &boxes);
+            let (_, down) = crate::player::clip(raised, DVec3::NEG_Y * STEP, &boxes);
+            let stepped = up + down;
+            if stepped.x.hypot(stepped.z) > moved.x.hypot(moved.z) {
+                moved = stepped;
+            }
+        }
+        self.position += moved;
+        self.blocked = moved.x != delta.x || moved.z != delta.z;
+        self.grounded = delta.y < 0. && moved.y != delta.y;
+        for axis in 0..3 {
+            if moved[axis] != delta[axis] {
+                self.velocity[axis] = 0.;
+            }
+        }
+        if wet {
+            self.velocity *= 0.8;
+            self.velocity.y -= 0.02;
+        } else {
+            self.velocity.y = (self.velocity.y - 0.08) * 0.98;
+            // EntityChicken.onLivingUpdate: it flutters down.
+            if pet.floats() && !self.grounded && self.velocity.y < 0. {
+                self.velocity.y *= 0.6;
+            }
+            self.velocity.x *= friction;
+            self.velocity.z *= friction;
+        }
+        self.stuck = if follow && moved.x.hypot(moved.z) < 0.01 {
+            self.stuck + 1
+        } else {
+            0
+        };
+        false
+    }
+
+    /// The entity's metadata, as release 1.6.4's DataWatcher has it: 12 is the age (a young
+    /// animal's is not 0). A cat's 0 holds the sneaking (2) and sprinting (8) flags, its 16
+    /// sitting (1) and tamed (4), its 18 the coat. The others' 16 is Beta's own: a sheep's is
+    /// its wool, white and unshorn.
+    fn metadata(&self, pet: Pet, young: bool) -> Metadata {
+        let Pet::Cat(coat) = pet else {
+            return Metadata::from([(0, 0), (12, u8::from(young)), (16, 0), (18, 0)]);
+        };
+        let gait = match self.gait {
+            Gait::Sneak => 2,
+            Gait::Sprint => 8,
+            _ => 0,
+        };
+        Metadata::from([
+            (0, gait),
+            (12, u8::from(young)),
+            (16, 4 | u8::from(self.sitting)),
+            (18, coat as u8),
+        ])
+    }
+}
+
+impl Companion {
+    /// Takes the pet out of the world, as when the player leaves it or arrives in another.
+    pub fn clear(&mut self) {
+        if self.body.take().is_some() {
+            self.entities.clear();
+        }
+        self.tick = None;
+    }
+
+    /// Each frame: the pet's ticks that are due, then the entity that draws it. Without a pet,
+    /// an owner or a world there is none.
+    pub fn update(
+        &mut self,
+        pet: Pet,
+        young: bool,
+        owner: Option<Owner>,
+        terrain: Option<&Terrain>,
+        now: Instant,
+    ) {
+        let (Some(mob), Some(owner), Some(terrain)) = (pet.mob(), owner, terrain) else {
+            self.clear();
+            return;
+        };
+        let mut tick = self.tick.unwrap_or(now);
+        // After a pause it carries on from now: it does not make up the time.
+        if now.saturating_duration_since(tick) > TICK * 10 {
+            tick = now;
+        }
+        while tick <= now {
+            self.step(pet, mob, young, owner, terrain, tick);
+            tick += TICK;
+        }
+        self.tick = Some(tick);
+        self.entities.advance(now, terrain);
+        // Its splashes and its end are nobody's business yet.
+        self.entities.water_entries.clear();
+        self.entities.death_bursts.clear();
+    }
+
+    fn step(
+        &mut self,
+        pet: Pet,
+        mob: u8,
+        young: bool,
+        owner: Owner,
+        terrain: &Terrain,
+        now: Instant,
+    ) {
+        let appeared = match &mut self.body {
+            Some(body) => body.tick(pet, young, owner, terrain),
+            None => {
+                let (half, height) = pet.size(young);
+                let flying = pet.flies();
+                let near = owner.feet + DVec3::Y * if flying { HOVER } else { 0. };
+                let Some(spot) = spot_near(terrain, near, half, height, flying) else {
+                    return;
+                };
+                self.body = Some(Body::new(spot, owner));
+                true
+            }
+        };
+        let Some(body) = &mut self.body else {
+            return;
+        };
+        // The entity that draws it is this animal still: the choice may have changed.
+        let same = self
+            .entities
+            .tracked
+            .get(&ID)
+            .is_some_and(|entity| matches!(entity.kind, Kind::Mob(id) if id == mob));
+        let update = if appeared || !same {
+            // A new entity: one that is moved would glide all the way there.
+            self.entities.clear();
+            Update::Spawn {
+                id: ID,
+                kind: Kind::Mob(mob),
+                position: body.position,
+                yaw: body.yaw,
+                pitch: body.pitch,
+                metadata: Metadata::new(),
+            }
+        } else {
+            Update::Relative {
+                id: ID,
+                delta: body.position - body.sent,
+                look: Some((body.yaw, body.pitch)),
+            }
+        };
+        body.sent = body.position;
+        let values = body.metadata(pet, young);
+        for update in [update, Update::Metadata { id: ID, values }] {
+            self.entities
+                .apply(update, now)
+                .expect("a pet is one entity");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

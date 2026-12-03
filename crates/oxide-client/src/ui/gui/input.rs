@@ -146,6 +146,8 @@ impl Gui {
             24
         } else if self.screen == Screen::LogoText {
             20
+        } else if self.screen == Screen::PetName {
+            crate::pet::NAME_LENGTH
         } else if self.screen == Screen::LoginSettings {
             93
         } else if matches!(self.screen, Screen::Chat | Screen::Sleep) {
@@ -226,6 +228,7 @@ impl Gui {
                 | Screen::Sleep
                 | Screen::LoginSettings
                 | Screen::LogoText
+                | Screen::PetName
                 | Screen::AddWaypoint
         ) {
             &mut self.input

@@ -446,6 +446,12 @@ impl App {
                 self.persist_options();
             }
             Action::CancelLogoText => self.gui.finish_logo_text(false),
+            Action::EditPetName => self.gui.edit_pet_name(),
+            Action::SavePetName => {
+                self.gui.finish_pet_name(true);
+                self.persist_options();
+            }
+            Action::CancelPetName => self.gui.finish_pet_name(false),
             Action::ClearAppearanceCache => {
                 self.gui.appearance_cache_notice.clear();
                 let wake = self.wake.clone();
@@ -1080,6 +1086,7 @@ impl App {
                 | Screen::Waypoints => self.menu_action(Action::SettingsDone, event_loop),
                 Screen::AddWaypoint => self.menu_action(Action::CancelWaypoint, event_loop),
                 Screen::LogoText => self.menu_action(Action::CancelLogoText, event_loop),
+                Screen::PetName => self.menu_action(Action::CancelPetName, event_loop),
                 Screen::LoginSettings => self.menu_action(Action::LoginBack, event_loop),
                 Screen::SaveLogin => self.menu_action(Action::LoginDecline, event_loop),
                 // GuiScreen.keyTyped: Escape closes the options to the game, or to the title.
@@ -1167,6 +1174,8 @@ impl App {
                     self.menu_action(Action::SaveWaypoint, event_loop);
                 } else if self.gui.screen == Screen::LogoText {
                     self.menu_action(Action::SaveLogoText, event_loop);
+                } else if self.gui.screen == Screen::PetName {
+                    self.menu_action(Action::SavePetName, event_loop);
                 } else if self.gui.screen == Screen::LoginSettings {
                     self.menu_action(Action::LoginSave, event_loop);
                 } else if self.gui.screen == Screen::CreateWorld {
