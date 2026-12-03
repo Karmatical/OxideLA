@@ -3,7 +3,7 @@
 </p>
 
 ##
-A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play like the original, with some QoL improvements.
+A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play like the original, with some improvements and exclusive features.
 
 <p align="center">
   <img src="docs/images/main-menu.png" alt="The main menu" width="1040">
