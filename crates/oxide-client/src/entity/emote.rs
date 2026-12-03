@@ -758,13 +758,33 @@ impl Clip {
         let length = self.length;
         let from = (length - blend.max(1.)).max(0.).ceil();
         for track in &mut self.tracks {
-            let first = track.sample(0.);
-            // Angles go the short way round to where they started.
+            let (first, last) = (track.sample(0.), track.sample(length));
+            // Where the clip started, written as the end would write it, so that the blend
+            // goes the short way there. It is chosen once for the track: chosen key by key,
+            // a value halfway between two ways of writing it would take one and its
+            // neighbour the other, a whole turn apart.
+            let mut target = first;
+            if track.channel == Channel::Bend {
+                // A fold is the same fold with its angle the other way and its hinge half a
+                // turn round, and a motion that winds its hinge ends on that form.
+                let apart = |turn: f32| {
+                    let apart = (last[1] - turn).rem_euclid(360.);
+                    apart.min(360. - apart)
+                };
+                let far = |form: [f32; 3]| (last[0] - form[0]).abs() + apart(form[1]);
+                let mirrored = [-first[0], first[1] + 180., first[2]];
+                if far(mirrored) < far(first) {
+                    target = mirrored;
+                }
+            }
             let angles = match track.channel {
                 Channel::Rot => 0..3,
                 Channel::Bend => 1..3,
                 Channel::Pos | Channel::Scale => 0..0,
             };
+            for axis in angles {
+                target[axis] += ((last[axis] - target[axis]) / 360.).round() * 360.;
+            }
             let mut blended = Vec::new();
             let mut tick = from;
             loop {
@@ -774,12 +794,8 @@ impl Clip {
                 blended.push(Key {
                     tick,
                     value: std::array::from_fn(|axis| {
-                        let mut target = first[axis];
-                        if angles.contains(&axis) {
-                            target += ((value[axis] - target) / 360.).round() * 360.;
-                        }
                         // To the hundredth, as a file keeps it.
-                        ((value[axis] + (target - value[axis]) * share) * 100.).round() / 100.
+                        ((value[axis] + (target[axis] - value[axis]) * share) * 100.).round() / 100.
                     }),
                     ease: Ease::Linear,
                 });

@@ -746,6 +746,74 @@ fn a_clip_is_closed_into_a_loop() {
 }
 
 #[test]
+fn a_loop_is_closed_onto_the_start_as_the_end_writes_it() {
+    // A motion whose hinge winds half a turn ends on its starting fold written the other
+    // way: the angle negated, the hinge half a turn round. And an arm that turns once round
+    // ends a whole turn from where it began. Both are the pose the clip started in.
+    let mut clip = Clip::blank("spin", "Spin");
+    clip.length = 40.;
+    let torso = Target::Bone(Bone::Torso);
+    let arm = Target::Bone(Bone::LeftArm);
+    for (tick, fold) in [
+        (0., [43.74, -14.99, 4.19]),
+        (20., [-30., 90., 0.]),
+        (39., [-41.5, 160.29, -4.75]),
+        (40., [-43.74, 165.01, 4.19]),
+    ] {
+        clip.set_key(torso, Channel::Bend, tick, fold, Some(Ease::Linear));
+    }
+    for (tick, pitch) in [(0., -132.95), (20., 40.), (40., 227.05)] {
+        clip.set_key(arm, Channel::Rot, tick, [pitch, 0., 0.], Some(Ease::Linear));
+    }
+    let before = clip.clone();
+    clip.close_loop(8.);
+    // The end is already the start's pose, so it stays as it was written, and each moment
+    // before it is eased only toward that: never through straight to the fold's other form,
+    // nor the arm back a whole turn.
+    for (target, channel) in [(torso, Channel::Bend), (arm, Channel::Rot)] {
+        let end = before.value_at(target, channel, 40.);
+        for tick in 32..=40 {
+            let tick = tick as f32;
+            let (now, was) = (
+                clip.value_at(target, channel, tick),
+                before.value_at(target, channel, tick),
+            );
+            assert!(
+                (0..3).all(|axis| {
+                    let (low, high) = (was[axis].min(end[axis]), was[axis].max(end[axis]));
+                    (low - 0.02..=high + 0.02).contains(&now[axis])
+                }),
+                "{channel:?} at {tick}: {now:?} was {was:?}, ends {end:?}"
+            );
+        }
+        assert_eq!(clip.value_at(target, channel, 40.), end);
+    }
+    // No two neighbouring keys of the blend are a turn apart, which a moment between them
+    // would show.
+    for track in clip.tracks() {
+        for pair in track.keys().windows(2).filter(|pair| pair[0].tick >= 32.) {
+            let apart = (0..3)
+                .map(|axis| (pair[1].value[axis] - pair[0].value[axis]).abs())
+                .fold(0., f32::max);
+            assert!(apart < 90., "{:?} at {}", track.channel, pair[1].tick);
+        }
+    }
+
+    // An end that is another pose is still brought to the start, the short way: here to the
+    // fold's other form, which is the nearer.
+    let mut clip = before.clone();
+    clip.set_key(torso, Channel::Bend, 40., [-20., 170., 0.], None);
+    clip.close_loop(8.);
+    let end = clip.value_at(torso, Channel::Bend, 40.);
+    assert!(
+        end.iter()
+            .zip([-43.74, 165.01, 4.19])
+            .all(|(end, start)| (end - start).abs() < 0.02),
+        "{end:?}"
+    );
+}
+
+#[test]
 fn the_scuba_dance_ships_as_a_short_loop() {
     let library = Library::built_in();
     let dance = library
