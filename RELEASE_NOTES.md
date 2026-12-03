@@ -1,35 +1,28 @@
-# Oxide v1.1.0
+# Oxide v1.1.1
 
 ## What's new?
 
-- **Alpha 1.2.6 and Beta 1.1_02 servers:** Oxide now joins Alpha 1.2.6 and Beta 1.1_02 servers as well as Beta 1.7.3. Add and Edit Server let you pick the version, Auto detects it, and F3 names the version of the server you joined.
-- **HowManyItems and SinglePlayerCommands:** Both mods are built in. Press **O** for the item list and **R** / **U** for recipes and uses.
-- **Game controllers:** Play with a controller on Windows, Linux and macOS. Stick walking is analog and the buttons follow your own key bindings. Linux is untested.
-- **OpenGL renderer:** Added an OpenGL backend for Windows and Linux alongside DX12, Vulkan and Metal. The Renderer button only offers backends your build supports.
-- **Performance:** Greedy meshing, octree culling and shared terrain buffers cut triangle counts, upload sizes and draw setup. Chunk workers, lighting, water sorting and sun and moon rendering are faster, memory use stays bounded, and frame-time spikes on Vulkan and in singleplayer are reduced. Multiplayer block updates appear sooner.
-- **Performance settings:** Reworked Performance menu with a description of each control and its effect on FPS, plus an optional performance panel and CPU / GPU details in F3.
-- **Multiplayer Settings:** New menu with chat and player appearance controls, including chat scale.
-- **Brightness and zoom:** Added a Moody-to-Bright brightness slider and a camera zoom key (**Left Ctrl**).
-- **Minimap:** Corrected map colours and adjusted the layout, plus rebindable minimap keys.
-- **Credits:** Added a credits page under **Options → Oxide Settings → Credits**.
-- **Birthday splashes:** The title screen shows birthday splashes on 6 and 9 December.
-- **Web build:** Oxide can now be built for WebAssembly and WebGPU with touch controls. It is built from source and is not part of these downloads.
+- **Emotes:** Hold **B** for the emote wheel, move the mouse to pick an emote and let go to play it. Ten are built in: Wave, Clap, Bow, Shrug, Facepalm, Sit, Tip hat, Dance, Rat Dance and Scuba. The first page holds the emotes you use most; scroll to turn the page and drag an emote onto another slot to move it.
+- **Emotes in multiplayer:** Other Oxide players see your emotes, custom ones included, on servers that run the HydraProtocol plugin.
+- **Custom emotes:** Emote `.json` files placed in the `emotes` folder of the game's data folder appear on the wheel, Emotecraft's files included. An emote can bring its own Blockbench models, such as a hat or a chair.
+- **Emote editor:** Builds made from source without `--release` include an editor for making emotes, with a timeline, undo and custom models. It imports `.fbx` and `.glb` animations and refits them to the player; Unreal, Mixamo, Sketchfab, 3ds Max Biped and Blender-style skeletons are recognised. It is not part of these downloads.
+- **Legacypack:** Legacypack by nSpace is built in and listed after Default on the Texture Packs screen.
+- **Screenshot messages:** **F2** now reports the saved screenshot in chat. With chat open, click the file name to open the screenshots folder.
+- **Mouse sensitivity:** The Sensitivity slider now matches Beta 1.7.3's mouse look exactly. Your saved setting is kept.
+- **Smaller downloads:** The packages no longer include textures or sounds. The default textures (about 450 KB) and the sounds, music and records (about 26 MB) are downloaded once on first launch, and sounds play as they arrive. Sounds from an existing Minecraft installation are still used when found.
+- **Playing without a connection:** If the default textures cannot be downloaded, a new screen offers the built-in Legacypack or your own texture pack instead. `--offline` stops the game downloading textures or sounds.
 
 ## Bug fixes
 
-- Fixed trapdoors, wooden doors and buttons that could not be broken.
-- Fixed Metal performance on Apple GPUs and renderer selection on macOS. A saved renderer the build does not support now falls back to Auto instead of stopping startup.
-- Fixed auto login on macOS.
-- Fixed OpenGL problems on Linux and a VSync bug.
-- Fixed the sky, sun and moon when World Resolution is below 100%.
-- Fixed settings changes resetting fullscreen.
-- Fixed painting lighting, Essentials disposal signs, dropped items not merging and jukebox track names.
-- Fixed the charcoal icon, and a slab placed on a matching slab now shows as a double slab straight away in multiplayer.
-- Fixed `/give sign` and similar names giving the block instead of the item, and HowManyItems giving the wrong kind of log, wool or dye in multiplayer.
-- Fixed text glyphs and the HowManyItems screen with certain texture packs.
-- Chat link underlines now match the colour of the link text.
-- Tidied the layout of the settings menus.
+- Fixed the compass and clock ignoring the selected texture pack. Both now use the pack's own art, at full detail with HD packs.
+- Fixed letters spaced too far apart with texture pack fonts that pad their glyphs.
+- Fixed texture pack icons losing detail at higher GUI scales.
+- Fixed washed-out HowManyItems recipe backgrounds with texture packs that leave their slots transparent.
+- Fixed the grass block item ignoring the texture pack's grass colour.
+- Fixed grass digging particles showing the block's side instead of dirt.
+- Fixed singleplayer caves that open onto a cliff or sit under an overhang staying black until a nearby block changed, and light stopping at chunk borders.
 
 ## Notes
 
-- The game executable is now named `oxide-client` (previously `hydra-client`). Existing worlds, settings and texture packs are kept.
+- First launch needs an internet connection to fetch the default textures and sounds. Without one, choose Legacypack or add a texture pack; the game is silent until sounds are found or downloaded.
+- Existing worlds, settings and texture packs are kept.
