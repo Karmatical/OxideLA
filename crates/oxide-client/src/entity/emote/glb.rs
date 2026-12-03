@@ -10,9 +10,11 @@
 //! - `nodes` are the scene's tree: each has a name, its children, and where it sits under its
 //!   parent as a translation, a rotation (a quaternion, `x y z w`) and a scale, or as one
 //!   matrix. Bones are nodes like any other, so every node is a joint here but the leaves that
-//!   only hold a mesh or a camera.
+//!   only hold a mesh or a camera. A bone named after the armature node above it
+//!   (`upperarm_r_Body.ao` under `Body.ao`, as Sketchfab writes them) goes by its own name.
 //! - `skins` list the nodes a mesh is bound to and, in `inverseBindMatrices`, the inverse of
-//!   each one's place in the world when it was bound: the rest pose.
+//!   each one's place when it was bound: the rest pose, in the skin's own space, which the
+//!   nodes above the skeleton carry into the world.
 //! - `animations` are channels, each driving one node's translation, rotation or scale from a
 //!   sampler: key times in seconds and their values, joined by straight lines, steps or cubic
 //!   splines (whose keys carry a tangent either side of the value).
@@ -362,10 +364,6 @@ impl Node<'_> {
     }
 }
 
-fn place(matrix: &DMat4) -> DVec3 {
-    matrix.w_axis.truncate()
-}
-
 /// Reads a binary glTF file's skeleton and animation, sampled `per_second` times a second.
 pub fn read(bytes: &[u8], per_second: f32) -> Result<Motion> {
     ensure!(is_glb(bytes), "not a binary glTF file");
@@ -435,10 +433,34 @@ pub fn read(bytes: &[u8], per_second: f32) -> Result<Motion> {
             nodes[child].parent = Some(parent);
         }
     }
+    // Some exporters (Sketchfab's) write a bone as its own name, an underscore and the name
+    // of the armature node it hangs under: `upperarm_r_Body.ao` under `Body.ao`. The bone's
+    // own name is what a rig is known by.
+    for at in 0..nodes.len() {
+        let mut above = nodes[at].parent;
+        // No further up than there are nodes, whatever loops the file's tree has.
+        for _ in 0..nodes.len() {
+            let Some(parent) = above else {
+                break;
+            };
+            let owner = nodes[parent].name;
+            if let Some(own) = nodes[at]
+                .name
+                .strip_suffix(owner)
+                .and_then(|name| name.strip_suffix('_'))
+                .filter(|name| !owner.is_empty() && !name.is_empty())
+            {
+                nodes[at].name = own;
+                break;
+            }
+            above = nodes[parent].parent;
+        }
+    }
 
-    // The rest pose: each skin's inverse bind matrices, turned back round.
-    let mut bind: Vec<Option<DMat4>> = vec![None; nodes.len()];
-    for skin in json["skins"].as_array().into_iter().flatten() {
+    // The rest pose: each skin's inverse bind matrices, turned back round. That is where a
+    // joint was in the skin's own space, so each is kept with which skin it is of.
+    let mut bind: Vec<Option<(usize, DMat4)>> = vec![None; nodes.len()];
+    for (of, skin) in json["skins"].as_array().into_iter().flatten().enumerate() {
         let Some(joints) = skin["joints"].as_array() else {
             continue;
         };
@@ -462,7 +484,7 @@ pub fn read(bytes: &[u8], per_second: f32) -> Result<Motion> {
                 && matrix.is_finite()
                 && matrix.determinant().abs() > 1e-12
             {
-                bind[joint] = Some(matrix.inverse());
+                bind[joint] = Some((of, matrix.inverse()));
             }
         }
     }
@@ -570,25 +592,20 @@ pub fn read(bytes: &[u8], per_second: f32) -> Result<Motion> {
         }
         world
     };
-    // The skin's rest is in the mesh's own space, which is the world's unless the file was
-    // made in other units. Bones are as long whatever their pose, so where the skin's are of
-    // another length than the nodes', it is left out and the nodes' own rest stands.
+    // A skin's rest is in the skin's own space, which is seldom the world's: the nodes above
+    // a skeleton turn it upright and bring it to the file's units (Sketchfab's stand a Z-up
+    // model in centimetres under one such node). What carries a skin's space into the world
+    // is found at its topmost joint, as where that joint's own values rest it in the world
+    // against where the skin says it was bound.
     let own = pose(None, 0.);
-    let mut ratios: Vec<f64> = order
-        .iter()
-        .filter_map(|&node| {
-            let parent = nodes[node].parent?;
-            let bound = place(&bind[node]?).distance(place(&bind[parent]?));
-            let stands = place(&own[slot[node]]).distance(place(&own[slot[parent]]));
-            (stands > 1e-9).then_some(bound / stands)
-        })
-        .collect();
-    ratios.sort_by(f64::total_cmp);
-    if ratios
-        .get(ratios.len() / 2)
-        .is_some_and(|ratio| !(0.9..=1.1).contains(ratio))
-    {
-        bind.fill(None);
+    let mut into_world: Vec<Option<DMat4>> = Vec::new();
+    for &node in &order {
+        if let Some((of, bound)) = bind[node] {
+            if into_world.len() <= of {
+                into_world.resize(of + 1, None);
+            }
+            into_world[of].get_or_insert(own[slot[node]] * bound.inverse());
+        }
     }
     // Where the skin does not say, a joint rests as its own values place it under its
     // parent's rest.
@@ -600,7 +617,10 @@ pub fn read(bytes: &[u8], per_second: f32) -> Result<Motion> {
                 Some(parent) => rest[slot[parent]] * local,
                 None => local,
             };
-            rest.push(bind[node].unwrap_or(follows));
+            let bound = bind[node]
+                .and_then(|(of, bound)| Some(into_world[of]? * bound))
+                .filter(DMat4::is_finite);
+            rest.push(bound.unwrap_or(follows));
         }
         rest
     };

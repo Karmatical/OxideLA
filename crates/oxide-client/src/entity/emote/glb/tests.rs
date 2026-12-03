@@ -93,8 +93,9 @@ enum Keys {
 
 /// Two bones, the second two units up the first, which stands one unit up and turns a
 /// quarter about Z over one second. The skin says the second rests somewhere of its own,
-/// `bound` times as far from the first as it stands. `embedded` keeps the data in the JSON.
-fn two_bones(keys: Keys, bound: f32, embedded: bool) -> Vec<u8> {
+/// beside the first. `model` is a node the two stand under, as an exporter turns a model
+/// upright and to its units. `embedded` keeps the data in the JSON.
+fn two_bones(keys: Keys, model: Option<Mat4>, embedded: bool) -> Vec<u8> {
     let mut data = Data::default();
     let times = data.floats("SCALAR", 1, &[0., 1.]);
     let quarter = [
@@ -117,7 +118,7 @@ fn two_bones(keys: Keys, bound: f32, embedded: bool) -> Vec<u8> {
     let binds = data.floats(
         "MAT4",
         16,
-        &[moved([0., -bound, 0.]), moved([-2. * bound, -bound, 0.])].concat(),
+        &[moved([0., -1., 0.]), moved([-2., -1., 0.])].concat(),
     );
     let buffer = if embedded {
         let text = base64::engine::general_purpose::STANDARD.encode(&data.bytes);
@@ -128,17 +129,21 @@ fn two_bones(keys: Keys, bound: f32, embedded: bool) -> Vec<u8> {
     } else {
         json!({"byteLength": data.bytes.len()})
     };
+    // The child is listed first: the reader puts parents before children.
+    let mut nodes = vec![
+        json!({"name": "tip", "translation": [0., 2., 0.]}),
+        json!({"name": "base", "translation": [0., 1., 0.], "children": [0]}),
+        json!({"name": "skin", "mesh": 0, "skin": 0}),
+    ];
+    if let Some(model) = model {
+        nodes.push(json!({"name": "model", "matrix": model.to_cols_array(), "children": [1]}));
+    }
     let json = json!({
         "asset": {"version": "2.0"},
         "buffers": [buffer],
         "bufferViews": data.views,
         "accessors": data.accessors,
-        // The child is listed first: the reader puts parents before children.
-        "nodes": [
-            {"name": "tip", "translation": [0., 2., 0.]},
-            {"name": "base", "translation": [0., 1., 0.], "children": [0]},
-            {"name": "skin", "mesh": 0, "skin": 0},
-        ],
+        "nodes": nodes,
         "skins": [{"joints": [1, 0], "inverseBindMatrices": binds}],
         "animations": [{
             "channels": [{"sampler": 0, "target": {"node": 1, "path": "rotation"}}],
@@ -173,7 +178,7 @@ fn a_skeleton_and_its_animation_are_read() {
         (Keys::Cubic, false),
         (Keys::Short, false),
     ] {
-        let motion = read(&two_bones(keys, 1., embedded), 20.).unwrap();
+        let motion = read(&two_bones(keys, None, embedded), 20.).unwrap();
         assert_eq!(motion.up, Vec3::Y);
         // The mesh is no joint, and the parent comes first whatever the file's order.
         let names: Vec<&str> = motion
@@ -208,17 +213,37 @@ fn a_skeleton_and_its_animation_are_read() {
 }
 
 #[test]
-fn a_skin_bound_in_other_units_leaves_the_nodes_own_rest() {
-    // The skin's bones are a hundred times as long as the nodes': it was bound in other
-    // units, so its rest is not in the world the animation moves in.
-    let motion = read(&two_bones(Keys::Linear, 100., false), 20.).unwrap();
-    assert!(near(at(&motion.rest[0]), Vec3::new(0., 1., 0.)));
-    assert!(near(at(&motion.rest[1]), Vec3::new(0., 3., 0.)));
+fn a_skins_rest_is_carried_into_the_world() {
+    // The skeleton stands under a node that lays it on its back at half the size, as an
+    // exporter's does a Z-up model in other units. The skin was bound before that: its rest
+    // is in its own space, and comes out in the world the animation moves in.
+    let model = Mat4::from_scale_rotation_translation(
+        Vec3::splat(0.5),
+        glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        Vec3::ZERO,
+    );
+    let motion = read(&two_bones(Keys::Linear, Some(model), false), 20.).unwrap();
+    let names: Vec<&str> = motion
+        .joints
+        .iter()
+        .map(|joint| joint.name.as_str())
+        .collect();
+    assert_eq!(names, ["model", "base", "tip"]);
+    let world = |x: f32, y: f32, z: f32| model.transform_point3(Vec3::new(x, y, z));
+    assert!(near(at(&motion.rest[1]), world(0., 1., 0.)));
+    // The tip rests beside the base, where the skin bound it, not above it.
+    assert!(near(at(&motion.rest[2]), world(2., 1., 0.)));
+    assert!(near(at(&motion.rest[2]), Vec3::new(1., 0., -0.5)));
+    // A joint at rest is turned as the node above turns it: the skin's own turn is none.
+    let turned = motion.rest[2].transform_vector3(Vec3::Y);
+    assert!(near(turned, Vec3::new(0., 0., -0.5)));
+    assert!(near(at(&motion.frames[0][2]), world(0., 3., 0.)));
+    assert!(near(at(&motion.frames[20][2]), world(-2., 1., 0.)));
 }
 
 #[test]
 fn files_that_are_not_glb_animations_are_refused() {
-    let whole = two_bones(Keys::Linear, 1., false);
+    let whole = two_bones(Keys::Linear, None, false);
     assert!(is_glb(&whole));
     let refused = |bytes: &[u8]| format!("{:#}", read(bytes, 20.).unwrap_err());
     assert!(refused(b"hello").contains("not a binary glTF"));
@@ -281,7 +306,9 @@ fn a_figure_in_a_glb_file_becomes_a_clip() {
         .zip(&places)
         .map(|(joint, place)| {
             let from = joint.parent.map_or(Vec3::ZERO, |parent| places[parent]);
-            json!({"name": joint.name, "translation": (*place - from).to_array()})
+            // Named as Sketchfab names bones: after the armature node they hang under.
+            let name = format!("{}_Body_T_03.ao", joint.name);
+            json!({"name": name, "translation": (*place - from).to_array()})
         })
         .collect();
     for (child, joint) in joints.iter().enumerate() {
@@ -291,6 +318,7 @@ fn a_figure_in_a_glb_file_becomes_a_clip() {
             children.as_array_mut().unwrap().push(json!(child));
         }
     }
+    nodes.push(json!({"name": "Body_T_03.ao", "children": [0]}));
     // The character's mesh, named as a bone is: it is not one.
     nodes.push(json!({"name": "Head", "mesh": 0, "translation": [0., 40., 0.]}));
     let arm = joints
