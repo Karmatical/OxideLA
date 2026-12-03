@@ -3,6 +3,8 @@
 pub mod chat_links;
 pub mod clipboard;
 pub mod debug_overlay;
+pub mod emote_editor;
+pub mod emote_wheel;
 pub mod gui;
 pub mod hud;
 pub mod item_browser;

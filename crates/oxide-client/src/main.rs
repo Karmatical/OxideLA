@@ -234,6 +234,7 @@ fn main() -> Result<()> {
     let mut appearances =
         player_appearance::Appearances::new(&atlas.skins[assets::Skin::Player as usize])?;
     appearances.set_osm_disabled(saved.disable_osm_cosmetics);
+    let emote_layout = emote_wheel::Layout::from_saved(&saved.emote_wheel);
     let mut remote = options
         .server
         .as_deref()
@@ -505,6 +506,15 @@ fn main() -> Result<()> {
         appearances,
         local_entities: entities::Entities::default(),
         perspective: camera::Perspective::FirstPerson,
+        // The wheel reads the folder and gives its clips their slots each time it opens.
+        emotes: emote::Library::built_in(),
+        emote_layout,
+        emote_wheel: Default::default(),
+        emote_view: None,
+        emote_anchor: glam::DVec3::ZERO,
+        emote_shared: false,
+        emote_editor: None,
+        emote_editor_view: camera::Perspective::FirstPerson,
         zoom_mouse: Default::default(),
         feedback: Vec::new(),
         cursor: [0.; 2],
@@ -640,6 +650,21 @@ struct App {
     appearances: player_appearance::Appearances,
     local_entities: entities::Entities,
     perspective: camera::Perspective,
+    /// The emotes the wheel offers.
+    emotes: emote::Library,
+    /// Which emote sits in which of the wheel's slots.
+    emote_layout: emote_wheel::Layout,
+    emote_wheel: emote_wheel::Wheel,
+    /// The view to return to when the emote that turned the camera ends.
+    emote_view: Option<camera::Perspective>,
+    /// Where the player stood when the emote began.
+    emote_anchor: glam::DVec3,
+    /// The emote playing was sent to the Hydra channel, so its end is owed there too.
+    emote_shared: bool,
+    /// The emote editor, while it is open (`app::editing`).
+    emote_editor: Option<emote_editor::Editor>,
+    /// The view to return to when the editor closes.
+    emote_editor_view: camera::Perspective,
     zoom_mouse: camera::MouseSmoothing,
     feedback: Vec<(targeting::BlockHit, u8, Instant)>,
     cursor: [f32; 2],

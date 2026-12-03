@@ -19,7 +19,7 @@ pub(super) fn biped_pose(
             amount,
             now.saturating_duration_since(entity.created).as_secs_f32() * 20.,
         );
-        return pose;
+        return with_emote(pose, entity, now);
     }
     let twist = animation_sin(progress.sqrt() * std::f32::consts::PI * 2.) * 0.2;
     let mut pose = BipedPose {
@@ -41,6 +41,7 @@ pub(super) fn biped_pose(
         head_y: 0.,
         head: [angles.pitch, angles.head_turn],
         body_y: 0.,
+        emote: EmotePose::default(),
     };
     if entity.riding.is_some() {
         for arm in &mut pose.arms {
@@ -84,6 +85,14 @@ pub(super) fn biped_pose(
     }
     if classic {
         classic_idle(&mut pose, entity.limb_pose(now).1, age);
+    }
+    with_emote(pose, entity, now)
+}
+
+/// The pose with the entity's emote, if it plays one, blended over it.
+fn with_emote(mut pose: BipedPose, entity: &Entity, now: Instant) -> BipedPose {
+    if let Some(playing) = &entity.emote {
+        apply_emote(&mut pose, playing.pose(now));
     }
     pose
 }
@@ -132,6 +141,7 @@ pub(super) fn classic_pose(
             ],
         ],
         leg_pivots: [[-2., 12. + bounce, 0.], [2., 12. + bounce, 0.]],
+        emote: EmotePose::default(),
     };
     let mut ease = 1. - progress;
     ease *= ease;
@@ -164,19 +174,27 @@ pub(super) fn biped(
     }
     let modern = matches!(b.material, Material::Player { modern: true, .. });
     let slim = matches!(b.material, Material::Player { slim: true, .. });
+    use crate::emote::{Bone, Target};
     let pose = biped_pose(b.angles, entity, swing, zombie, now, b.classic);
+    b.rig(&pose);
+    let start = b.mesh.vertices.len();
+    b.add(pose.head(Part::java(
+        pose.head_pivot(),
+        [-4., -8., -4.],
+        [8.; 3],
+        [0, 0],
+    )));
     b.add(
-        Part::java([0., pose.head_y, 0.], [-4., -8., -4.], [8.; 3], [0, 0]).java_rotate(
-            pose.head[0],
-            pose.head[1],
-            0.,
-        ),
+        pose.head(Part::java(
+            pose.head_pivot(),
+            [-4., -8., -4.],
+            [8.; 3],
+            [32, 0],
+        ))
+        .inflate(0.5),
     );
-    b.add(
-        Part::java([0., pose.head_y, 0.], [-4., -8., -4.], [8.; 3], [32, 0])
-            .java_rotate(pose.head[0], pose.head[1], 0.)
-            .inflate(0.5),
-    );
+    b.pick(Target::Bone(Bone::Head), start);
+    let start = b.mesh.vertices.len();
     let [x, y, z] = pose.body;
     b.add(
         Part::java(
@@ -185,7 +203,8 @@ pub(super) fn biped(
             [8., 12., 4.],
             [16, 16],
         )
-        .java_rotate(x, y, z),
+        .java_rotate(x, y, z)
+        .waist(pose.emote.waist),
     );
     if modern {
         b.add(
@@ -196,10 +215,13 @@ pub(super) fn biped(
                 [16, 32],
             )
             .java_rotate(x, y, z)
+            .waist(pose.emote.waist)
             .inflate(0.25),
         );
     }
+    b.pick(Target::Bone(Bone::Torso), start);
     for i in 0..2 {
+        let start = b.mesh.vertices.len();
         let width = if thin {
             2.
         } else if slim {
@@ -225,7 +247,10 @@ pub(super) fn biped(
             [width, 12., depth],
             if modern && i == 1 { [32, 48] } else { [40, 16] },
         )
-        .java_rotate(x, y, z);
+        .java_rotate(x, y, z)
+        .bend(pose.emote.arm_bends[i], -1.)
+        .scaled(pose.emote.arm_scales[i])
+        .upper();
         if i == 1 && !modern {
             part = part.mirror();
         }
@@ -235,6 +260,8 @@ pub(super) fn biped(
             b.add(overlay.inflate(0.25));
         }
         b.add(part);
+        b.pick(Target::Bone([Bone::RightArm, Bone::LeftArm][i]), start);
+        let start = b.mesh.vertices.len();
         let width = if thin { 2. } else { 4. };
         let [x, y, z] = pose.legs[i];
         let mut part = Part::java(
@@ -243,7 +270,9 @@ pub(super) fn biped(
             [width, 12., width],
             if modern && i == 1 { [16, 48] } else { [0, 16] },
         )
-        .java_rotate(x, y, z);
+        .java_rotate(x, y, z)
+        .bend(pose.emote.leg_bends[i], 1.)
+        .scaled(pose.emote.leg_scales[i]);
         if i == 1 && !modern {
             part = part.mirror();
         }
@@ -253,7 +282,10 @@ pub(super) fn biped(
             b.add(overlay.inflate(0.25));
         }
         b.add(part);
+        b.pick(Target::Bone([Bone::RightLeg, Bone::LeftLeg][i]), start);
     }
+    // What the emote brings with it rides on the pose just drawn.
+    super::props::models(b, &pose, slim);
 }
 
 pub(super) fn quadruped(b: &mut Builder<'_>, entity: &Entity, swing: [f32; 2], kind: u8) {

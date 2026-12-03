@@ -1938,6 +1938,7 @@ dependencies = [
  "ring",
  "rodio",
  "serde_json",
+ "tcpmodem",
  "ureq",
  "url",
  "wasm-bindgen",
@@ -2543,6 +2544,10 @@ dependencies = [
  "quote",
  "syn 3.0.9",
 ]
+
+[[package]]
+name = "tcpmodem"
+version = "1.1.1"
 
 [[package]]
 name = "termcolor"

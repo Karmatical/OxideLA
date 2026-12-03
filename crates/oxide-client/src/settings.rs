@@ -451,13 +451,23 @@ pub struct Settings {
     pub disable_osm_cosmetics: bool,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
+    /// The emote wheel's slots in order, by clip id; an empty name is an empty slot.
+    pub emote_wheel: Vec<String>,
+    /// Which arrangement of the wheel `emote_wheel` was saved under (`EMOTE_WHEEL_VERSION`).
+    pub emote_wheel_version: u8,
     pub bindings: Vec<KeyCode>,
 }
 pub const CHAT_BINDING: usize = 8;
 pub const ZOOM_BINDING: usize = 12;
 /// Oxide's minimap keys follow the Controls screen's; they have their own page.
 pub const MINIMAP_BINDINGS: std::ops::Range<usize> = 13..17;
-pub const CONTROLS: [(&str, KeyCode); 17] = [
+/// The wheel's arrangement now: 3 since the rat dance took the hat tip's place on the first
+/// page, the hat tip going to the page after.
+pub const EMOTE_WHEEL_VERSION: u8 = 3;
+/// Held to open the emote wheel. It follows the minimap's keys, so files saved before it
+/// existed keep every key they had.
+pub const EMOTE_BINDING: usize = 17;
+pub const CONTROLS: [(&str, KeyCode); 18] = [
     ("Forward", KeyCode::KeyW),
     ("Back", KeyCode::KeyS),
     ("Left", KeyCode::KeyA),
@@ -475,6 +485,7 @@ pub const CONTROLS: [(&str, KeyCode); 17] = [
     ("Minimap zoom", KeyCode::KeyZ),
     ("Large map", KeyCode::KeyX),
     ("Add waypoint", KeyCode::KeyC),
+    ("Emote wheel", KeyCode::KeyB),
 ];
 impl Default for Settings {
     fn default() -> Self {
@@ -555,6 +566,8 @@ impl Default for Settings {
             entity_shadows: true,
             render_scale: 100,
             texture_pack: String::new(),
+            emote_wheel: Vec::new(),
+            emote_wheel_version: 0,
             bindings: CONTROLS.iter().map(|c| c.1).collect(),
         }
     }
@@ -1233,6 +1246,12 @@ impl Settings {
         if let Some(v) = values.get("texture_pack") {
             s.texture_pack = serde_json::from_str(v).unwrap_or_default();
         }
+        if let Some(v) = values.get("emote_wheel") {
+            s.emote_wheel = serde_json::from_str(v).unwrap_or_default();
+        }
+        if let Some(v) = values.get("emote_wheel_version") {
+            s.emote_wheel_version = v.parse().unwrap_or(0);
+        }
         s.menu_logo = match values.get("menu_logo").map(String::as_str) {
             Some("classic") => MenuLogo::Classic,
             Some("oxide") => MenuLogo::Oxide,
@@ -1288,6 +1307,19 @@ impl Settings {
             });
             s.bindings[i] = key;
         }
+        // The emote wheel's key is newer than any of those: where an older file already uses
+        // it, that action keeps it and the wheel takes a free key.
+        let earlier = &s.bindings[..EMOTE_BINDING];
+        let emote = values
+            .get(&format!("key_{EMOTE_BINDING}"))
+            .and_then(|v| parse_key(v))
+            .unwrap_or_else(|| {
+                std::iter::once(CONTROLS[EMOTE_BINDING].1)
+                    .chain(bindable_keys())
+                    .find(|key| !earlier.contains(key))
+                    .expect("more bindable keys than actions")
+            });
+        s.bindings[EMOTE_BINDING] = emote;
         s
     }
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -1382,6 +1414,14 @@ impl Settings {
         values.insert(
             "texture_pack".into(),
             serde_json::to_string(&self.texture_pack)?,
+        );
+        values.insert(
+            "emote_wheel".into(),
+            serde_json::to_string(&self.emote_wheel)?,
+        );
+        values.insert(
+            "emote_wheel_version".into(),
+            self.emote_wheel_version.to_string(),
         );
         values.insert("menu_logo".into(), self.menu_logo.key().into());
         values.insert(
