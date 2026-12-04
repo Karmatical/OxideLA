@@ -36,6 +36,7 @@ pub enum Screen {
     Waypoints,
     AddWaypoint,
     LogoText,
+    PetName,
     LoginSettings,
     SaveLogin,
     Performance,
@@ -101,6 +102,7 @@ impl Screen {
                 | Self::RenameWorld
                 | Self::LoginSettings
                 | Self::LogoText
+                | Self::PetName
                 | Self::AddWaypoint
         )
     }
@@ -176,6 +178,9 @@ pub enum Action {
     EditLogoText,
     SaveLogoText,
     CancelLogoText,
+    EditPetName,
+    SavePetName,
+    CancelPetName,
     SettingsDone,
     ClearAppearanceCache,
     LoginSettings(usize),
@@ -366,6 +371,7 @@ impl Gui {
             | Screen::OxideSettings
             | Screen::Credits
             | Screen::LogoText
+            | Screen::PetName
             | Screen::Performance
             | Screen::Controls => self.options_parent != Screen::Main,
             _ => false,
@@ -403,6 +409,20 @@ impl Gui {
     pub fn edit_logo_text(&mut self) {
         self.screen = Screen::LogoText;
         self.input = self.options.classic_logo_text.clone();
+        self.focus(false);
+    }
+    /// Opens the pet's name for typing, as it was typed: its color codes too.
+    pub fn edit_pet_name(&mut self) {
+        self.screen = Screen::PetName;
+        self.input = self.options.pet_name.clone();
+        self.focus(false);
+    }
+    pub fn finish_pet_name(&mut self, save: bool) {
+        if save {
+            self.options.pet_name = crate::pet::clean_name(&self.input);
+        }
+        self.input.clear();
+        self.screen = Screen::OxideSettings;
         self.focus(false);
     }
     pub fn finish_logo_text(&mut self, save: bool) {

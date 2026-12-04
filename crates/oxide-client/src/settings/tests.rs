@@ -89,6 +89,42 @@ fn data_paths_keep_hydra_data() {
     assert_eq!(data_root("windows", old_launcher, |_| false), launcher);
 }
 #[test]
+fn pet_is_chosen_and_kept() -> Result<()> {
+    use crate::pet::{Coat, Pet};
+    let path = std::env::temp_dir().join(format!("oxide-pet-{}.txt", std::process::id()));
+    std::fs::write(
+        &path,
+        "pet:dragon
+pet_kitten:maybe
+",
+    )?;
+    let mut options = Settings::load(&path);
+    assert_eq!((options.pet, options.pet_kitten), (Pet::None, false));
+    assert_eq!(options.label(Setting::Pet), "Pet: OFF");
+    assert_eq!(options.label(Setting::PetAge), "Pet Age: Adult");
+    options.change(Setting::Pet);
+    options.change(Setting::PetAge);
+    assert_eq!(options.pet, Pet::Cat(Coat::Tuxedo));
+    assert_eq!(options.label(Setting::Pet), "Pet: Tuxedo Cat");
+    assert_eq!(options.label(Setting::PetAge), "Pet Age: Young");
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path), options);
+    let text = std::fs::read_to_string(&path)?;
+    assert!(text.contains("pet:tuxedo") && text.contains("pet_kitten:true"));
+    // The name is kept as typed, its color codes with it, and cut to its limit.
+    options.pet_name = "&6Sir Tom: the \"3rd\"".into();
+    options.save(&path)?;
+    assert_eq!(Settings::load(&path), options);
+    options.pet_name = "x".repeat(60);
+    options.save(&path)?;
+    assert_eq!(
+        Settings::load(&path).pet_name,
+        "x".repeat(crate::pet::NAME_LENGTH)
+    );
+    std::fs::remove_file(path)?;
+    Ok(())
+}
+#[test]
 fn menu_logo_migrates_and_round_trips() -> Result<()> {
     let path = std::env::temp_dir().join(format!("oxide-menu-logo-{}.txt", std::process::id()));
     std::fs::write(

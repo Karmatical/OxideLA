@@ -88,6 +88,40 @@ fn minimap_controls_rebind_and_fit() {
 }
 
 #[test]
+fn pet_name_is_typed_with_its_color_codes() {
+    use super::*;
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::OxideSettings;
+    let name = buttons(&gui, 320., 240.)
+        .into_iter()
+        .find(|button| button.label == "Pet Name...")
+        .expect("Oxide Settings names the pet");
+    assert_eq!(name.action, Action::EditPetName);
+    gui.edit_pet_name();
+    assert_eq!(gui.screen, Screen::PetName);
+    gui.text("&6Sir &bTom");
+    gui.text(&"!".repeat(60));
+    assert_eq!(gui.input.chars().count(), crate::pet::NAME_LENGTH);
+    let labels: Vec<_> = buttons(&gui, 320., 240.)
+        .into_iter()
+        .map(|button| button.action)
+        .collect();
+    assert_eq!(labels, [Action::SavePetName, Action::CancelPetName]);
+    // Cancel keeps the old name, Save the new one as typed.
+    gui.finish_pet_name(false);
+    assert_eq!(
+        (gui.screen, gui.options.pet_name.as_str()),
+        (Screen::OxideSettings, "")
+    );
+    gui.edit_pet_name();
+    gui.text("&6Sir &bTom");
+    gui.finish_pet_name(true);
+    assert_eq!(gui.options.pet_name, "&6Sir &bTom");
+    gui.edit_pet_name();
+    assert_eq!(gui.input, "&6Sir &bTom");
+}
+
+#[test]
 fn oxide_credits_fit_title_menu() {
     use super::*;
     let size = (320, 240);

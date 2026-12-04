@@ -121,6 +121,8 @@ pub enum Setting {
     DebugPerformance,
     DisableOsmCosmetics,
     MenuLogo,
+    Pet,
+    PetAge,
     Renderer,
     Minimap,
     MapZoom,
@@ -224,7 +226,12 @@ impl Setting {
             Self::MapPlayerMarkerShape | Self::MapPlayerMarkerColor
         )
     }
-    pub const OXIDE: [Self; 2] = [Self::MenuLogo, Self::DebugWatermark];
+    pub const OXIDE: [Self; 4] = [
+        Self::MenuLogo,
+        Self::DebugWatermark,
+        Self::Pet,
+        Self::PetAge,
+    ];
     pub const MULTIPLAYER: [Self; 9] = [
         Self::ChatVisible,
         Self::ChatColors,
@@ -451,6 +458,12 @@ pub struct Settings {
     pub disable_osm_cosmetics: bool,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
+    /// The animal that follows the player, drawn by this client alone (`pet`).
+    pub pet: crate::pet::Pet,
+    /// Whether the pet is a young one.
+    pub pet_kitten: bool,
+    /// The pet's name as typed, `&` color codes and all; empty for none (`pet::name_text`).
+    pub pet_name: String,
     /// The emote wheel's slots in order, by clip id; an empty name is an empty slot.
     pub emote_wheel: Vec<String>,
     /// Which arrangement of the wheel `emote_wheel` was saved under (`EMOTE_WHEEL_VERSION`).
@@ -558,6 +571,9 @@ impl Default for Settings {
             disable_osm_cosmetics: false,
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
+            pet: crate::pet::Pet::None,
+            pet_kitten: false,
+            pet_name: String::new(),
             chunk_uploads: 2,
             mesh_threads: 0,
             chunk_budget: 0,
@@ -817,6 +833,11 @@ impl Settings {
                 format!("Show OSM Cosmetics: {}", on(!self.disable_osm_cosmetics))
             }
             DebugWatermark => format!("F3 Watermark: {}", on(self.debug_watermark)),
+            Pet => format!("Pet: {}", self.pet.label()),
+            PetAge => format!(
+                "Pet Age: {}",
+                if self.pet_kitten { "Young" } else { "Adult" }
+            ),
             DebugPerformance => format!("F3 Performance Panel: {}", on(self.debug_performance)),
             MenuLogo => format!(
                 "Logo: {}",
@@ -1026,6 +1047,8 @@ impl Settings {
             }
             DisableOsmCosmetics => self.disable_osm_cosmetics = !self.disable_osm_cosmetics,
             DebugWatermark => self.debug_watermark = !self.debug_watermark,
+            Pet => self.pet = self.pet.next(),
+            PetAge => self.pet_kitten = !self.pet_kitten,
             DebugPerformance => self.debug_performance = !self.debug_performance,
             MenuLogo => {
                 self.menu_logo = match self.menu_logo {
@@ -1225,6 +1248,16 @@ impl Settings {
         number!(map_menu_hint_size, 2);
         boolean!(disable_osm_cosmetics, "disable_osm_cosmetics");
         boolean!(debug_watermark, "debug_watermark");
+        boolean!(pet_kitten, "pet_kitten");
+        if let Some(v) = values.get("pet") {
+            s.pet = crate::pet::Pet::from_key(v);
+        }
+        if let Some(v) = values
+            .get("pet_name")
+            .and_then(|v| serde_json::from_str::<String>(v).ok())
+        {
+            s.pet_name = crate::pet::clean_name(&v);
+        }
         boolean!(debug_performance, "debug_performance");
         boolean!(invert_mouse, "invert_mouse");
         boolean!(fancy, "fancy");
@@ -1424,6 +1457,12 @@ impl Settings {
             self.emote_wheel_version.to_string(),
         );
         values.insert("menu_logo".into(), self.menu_logo.key().into());
+        values.insert("pet".into(), self.pet.key().into());
+        values.insert("pet_kitten".into(), self.pet_kitten.to_string());
+        values.insert(
+            "pet_name".into(),
+            serde_json::to_string(&crate::pet::clean_name(&self.pet_name))?,
+        );
         values.insert(
             "classic_logo_text".into(),
             serde_json::to_string(&logo_text(&self.classic_logo_text))?,

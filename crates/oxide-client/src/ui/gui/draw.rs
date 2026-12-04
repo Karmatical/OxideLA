@@ -192,6 +192,7 @@ impl Gui {
                     | Screen::OxideSettings
                     | Screen::Credits
                     | Screen::LogoText
+                    | Screen::PetName
                     | Screen::Performance
                     | Screen::Controls
             ) && self.options_parent == Screen::Main)
@@ -217,6 +218,7 @@ impl Gui {
                 | Screen::OxideSettings
                 | Screen::Credits
                 | Screen::LogoText
+                | Screen::PetName
                 | Screen::Performance
                 | Screen::Controls
                 | Screen::Statistics
@@ -258,6 +260,7 @@ impl Gui {
             // GuiIngameMenu.drawScreen: the save notice pulses for the menu's first second.
             Screen::Pause => self.draw_pause(b, w, h),
             Screen::LogoText => self.draw_logo_text(b, w),
+            Screen::PetName => self.draw_pet_name(b, w),
             Screen::Waypoints => self.draw_waypoints(b, w),
             Screen::AddWaypoint => {
                 b.center("Add Waypoint", w / 2., 48., [1.; 3]);
@@ -742,6 +745,36 @@ impl Gui {
             );
         }
         b.center("Game menu", w / 2., 40., [1.; 3]);
+    }
+
+    fn draw_pet_name(&self, b: &mut Builder<'_>, w: f32) {
+        b.center("Pet Name", w / 2., 20., [1.; 3]);
+        // The name as it will show over the pet.
+        let name = crate::pet::name_text(&self.input);
+        if name.is_empty() {
+            b.center("No name", w / 2., 60., [0.5; 3]);
+        } else {
+            let width = b.width(&name);
+            b.alpha(
+                [w / 2. - width / 2. - 2., 58., width + 4., 12.],
+                [0.; 3],
+                0.25,
+            );
+            b.center(&name, w / 2., 60., [1.; 3]);
+        }
+        b.text(
+            "Name (up to 32 characters; empty for none)",
+            w / 2. - 100.,
+            108.,
+            [0.75; 3],
+        );
+        self.text_field(b, w / 2. - 100., 124., &self.input, true);
+        b.center("Colors: & and one of these", w / 2., 152., [0.75; 3]);
+        let codes: String = "0123456789abcdef"
+            .chars()
+            .map(|code| format!("\u{a7}{code}{code} "))
+            .collect();
+        b.center(codes.trim_end(), w / 2., 164., [1.; 3]);
     }
 
     fn draw_logo_text(&self, b: &mut Builder<'_>, w: f32) {

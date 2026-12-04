@@ -23,6 +23,7 @@ A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play li
 - **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands.
 - **Texture packs**, including HD packs.
 - **Skins and cloaks**, including slim (Alex) skins.
+- **Emotes and pets:** an emote wheel, and a cat, a farm animal or a mini ghast that follows you about.
 - **Performance options**, zoom, FOV and brightness sliders, and an F3
   performance panel.
 - **Windows, Linux and macOS** on DirectX 12, Vulkan, Metal or OpenGL, plus a
@@ -49,6 +50,7 @@ This opens the main menu. Useful options:
 | `--server host:port` | Joins a server directly |
 | `--graphics-backend vulkan` | Picks `auto`, `vulkan`, `dx12`, `opengl` or `metal` |
 | `--assets path` | Uses textures from a Beta game folder, JAR or ZIP |
+| `--pet-textures path` | Copies pet textures: the cats' from a Minecraft 1.2 or later JAR or a resource pack ZIP, the Aether animals' from the Aether mod's ZIP |
 | `--sounds path` | Uses sounds from a legacy `resources` folder |
 | `--mute` | Turns sound off |
 | `--offline` | Never downloads textures or sounds |
@@ -122,6 +124,46 @@ is drawn where it was made, over a player standing at the origin, so model it ov
 player and it will sit right. Groups named after the player's own (`head`, `rightArm`,
 `right_forearm`, ...) ride that part by themselves. The model's own groups can be keyed like
 limbs. Textures are drawn at up to 64 by 64 pixels; larger ones are scaled down.
+
+## Pets
+
+**Options > Oxide Settings > Pet** gives you a pet: the tuxedo, tabby and siamese cats and the
+ocelot of Minecraft 1.6.4, backported with that release's model, a pig, a sheep, a cow, a
+chicken, or a mini ghast. **Pet Age** makes it a young one, drawn as 1.6.4 draws young animals
+(a young mini ghast is simply smaller). The pet follows you: it walks after you, runs when you
+get ahead, swims, jumps up blocks, and appears beside you again when it is left far behind. A
+cat also creeps beside you while you sneak, and sits down when you stand still for a few
+seconds; a chicken flutters down from a height. The mini ghast does not walk at all: it flies
+after you and hovers beside your shoulder, bobbing, and rises over what is in its way. It keeps
+out to your side: it does not fly into you or settle over your head, and it backs away when you
+walk at it.
+
+Four more are animals of the Aether mod, drawn as the mod's models draw them: the **Flying
+Pig** (the phyg) and the **Flying Cow**, which are mini and fly as the mini ghast does, beating
+their wings, and the **Sheepuff** and the **Aerbunny**, which walk, and puff up and float down
+when they fall.
+
+**Pet Name** puts a name over the pet, as players have. Color it with `&` and a color's digit,
+as chat colors are written: `&6Sir &bTom` shows a gold "Sir" and an aqua "Tom", and `&r` goes
+back to white. The digits are `0` to `9` and `a` to `f`; the screen shows each in its color and
+the name as it will look. Leave the name empty for none.
+
+A pet is drawn by your own client only. No server knows of it, it cannot be hurt and, for now,
+other players do not see it.
+
+**Textures.** Minecraft's cat textures are not part of Oxide. The first time a pet is shown,
+the client looks for them in the versions the Minecraft launcher has installed (releases 1.2 to
+1.13 first, which have the cats as 1.6.4 drew them) and copies them into `pets/cat` in its data
+folder. To choose the source yourself, start the client once with `--pet-textures <path>`, or
+drop the file on the Oxide Settings screen: a Minecraft 1.2 or later JAR or a resource pack
+ZIP. The four files are `ocelot.png`, `black.png`, `red.png` and `siamese.png`, 64 by 32
+pixels each (larger ones are scaled down), and your own drawings in their place work too.
+A coat with no file is drawn in plain colors.
+
+The Aether animals' textures are the Aether mod's, and are not part of Oxide either. Give the
+mod's ZIP (Aether 1.02 for Beta 1.7.3) to `--pet-textures`, or drop it on the Oxide Settings
+screen, and they are copied into `pets/aether`. Without them those four pets are drawn in one
+plain color each.
 
 ## Development checks
 

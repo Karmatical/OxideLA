@@ -21,6 +21,7 @@ impl App {
         }
         self.advance_entities(now);
         self.update_local_player(now, dt);
+        self.update_pet(now);
         self.update_emote(now, dt);
         let view = self.frame_view(now);
         self.update_surroundings(&view);
@@ -387,6 +388,18 @@ impl App {
                     Some(&self.appearances),
                 ));
             }
+            // The pet, which the emote editor's view of the player leaves out.
+            if self.emote_editor.is_none() {
+                entities_mesh.append(entity_mesh::build_world_appearance(
+                    &self.pet.entities,
+                    now,
+                    self.animation_start.elapsed().as_secs_f32(),
+                    terrain,
+                    origin,
+                    view.forward(),
+                    None,
+                ));
+            }
             let (ghost, labels) = if self.hud_visible {
                 entities.map_or_else(
                     || (Mesh::default(), Mesh::default()),
@@ -403,6 +416,21 @@ impl App {
             } else {
                 (Mesh::default(), Mesh::default())
             };
+            let (mut ghost, mut labels) = (ghost, labels);
+            if self.hud_visible && self.emote_editor.is_none() {
+                let options = &self.gui.options;
+                let (faint, plain) = nameplates::pet(
+                    &self.pet.entities,
+                    &pet::name_text(&options.pet_name),
+                    options.pet.name_height(options.pet_kitten),
+                    now,
+                    origin,
+                    view.forward(),
+                    &self.atlas.ui.glyph_widths,
+                );
+                ghost.append(faint);
+                labels.append(plain);
+            }
             renderer.replace_labels(&ghost, &labels);
             renderer.replace_relative_entities(&entities_mesh, origin);
             let mut shadows = match (self.gui.options.entity_shadows, entities, terrain) {
@@ -422,6 +450,18 @@ impl App {
             {
                 shadows.append(entity_shadows::build(
                     &self.local_entities,
+                    terrain,
+                    now,
+                    origin,
+                    self.camera.precise_position(),
+                ));
+            }
+            if self.gui.options.entity_shadows
+                && self.emote_editor.is_none()
+                && let Some(terrain) = terrain
+            {
+                shadows.append(entity_shadows::build(
+                    &self.pet.entities,
                     terrain,
                     now,
                     origin,

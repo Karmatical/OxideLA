@@ -61,6 +61,10 @@ struct Options {
     /// Copy a Java Beta 1.7.3 world folder into Oxide saves, then show the menu.
     #[arg(long, value_name = "WORLD_FOLDER")]
     import_world: Option<PathBuf>,
+    /// Copy pet textures: the cats' from a Minecraft 1.2 or later JAR or a resource pack ZIP,
+    /// the Aether animals' from the Aether mod's ZIP.
+    #[arg(long, value_name = "JAR")]
+    pet_textures: Option<PathBuf>,
     /// Time of day for diagnostic previews and snapshots (6000 is noon).
     #[arg(long, default_value_t = 6000)]
     time: i64,
@@ -159,6 +163,14 @@ fn main() -> Result<()> {
     if benchmark.is_some() {
         options.username = benchmark::USERNAME.into();
         options.mute = true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = &options.pet_textures {
+        let count = pet::import_textures(path)?;
+        println!(
+            "Pet textures: {count} copied to {}",
+            pet::folder().display()
+        );
     }
     if let Some(path) = &options.import_world {
         let world = singleplayer::import_world(&singleplayer::worlds_root(), path)?;
@@ -360,6 +372,10 @@ fn main() -> Result<()> {
             renderer.replace_labels(&ghost, &labels);
             renderer.update_sign_text(terrain, &camera, &atlas.ui.glyph_widths);
             renderer.replace_relative_entities(&entities_mesh, origin);
+            // The textures that mesh drew from layers of their own: the pets'.
+            for (layer, pixels) in emote::model::layers::take_uploads() {
+                renderer.upload_player_texture(layer, &pixels);
+            }
             if saved.entity_shadows {
                 renderer.replace_shadows(&entity_shadows::build(
                     entities,
@@ -505,6 +521,7 @@ fn main() -> Result<()> {
         ambient: ambient_particles::Ambient::default(),
         appearances,
         local_entities: entities::Entities::default(),
+        pet: Default::default(),
         perspective: camera::Perspective::FirstPerson,
         // The wheel reads the folder and gives its clips their slots each time it opens.
         emotes: emote::Library::built_in(),
@@ -649,6 +666,8 @@ struct App {
     ambient: ambient_particles::Ambient,
     appearances: player_appearance::Appearances,
     local_entities: entities::Entities,
+    /// The animal that follows the player, which only this client draws.
+    pet: pet::Companion,
     perspective: camera::Perspective,
     /// The emotes the wheel offers.
     emotes: emote::Library,

@@ -167,6 +167,9 @@ enum Material {
         modern: bool,
         slim: bool,
     },
+    /// A texture layer beside the players' skins holding a sheet twice as wide as it is high
+    /// (64 by 32), stretched to the square layer: a pet's.
+    Wide(u32),
     Color,
 }
 struct Builder<'a> {
@@ -296,7 +299,7 @@ impl Builder<'_> {
             Material::Power(_) => (Skin::Power as u32, 45.),
             Material::SlimeShell => (skin_rectangle(Skin::Slime, face.rect), 35.),
             Material::Color => (0, 2.),
-            Material::Player { layer, .. } => (layer, 15.),
+            Material::Player { layer, .. } | Material::Wide(layer) => (layer, 15.),
         };
         let local_positions = face.corners;
         let normal = (local_positions[1] - local_positions[0])
@@ -308,6 +311,10 @@ impl Builder<'_> {
             if matches!(self.material, Material::Player { .. }) {
                 let [u, v, w, h] = face.rect.map(f32::from);
                 uv = [(u + uv[0] * w) / 64., (v + uv[1] * h) / 64.];
+            }
+            if let Material::Wide(_) = self.material {
+                let [u, v, w, h] = face.rect.map(f32::from);
+                uv = [(u + uv[0] * w) / 64., (v + uv[1] * h) / 32.];
             }
             if let Material::Power(scroll) = self.material {
                 let [u, v, w, h] = face.rect.map(f32::from);
@@ -690,7 +697,8 @@ fn build_filtered<'a>(
                 52 => Skin::Spider,
                 53 | 54 => Skin::Zombie,
                 55 => Skin::Slime,
-                56 => {
+                // 156 is a pet's mini ghast (`pet::MINI_GHAST`).
+                56 | 156 => {
                     if entity.byte(16) != 0 {
                         Skin::GhastFire
                     } else {
@@ -794,7 +802,21 @@ fn build_filtered<'a>(
                 }
                 biped(&mut b, entity, swing, true, false, now);
             }
-            Kind::Mob(id @ 90..=92) => quadruped(&mut b, entity, swing, *id),
+            Kind::Mob(id @ 90..=92) => quadruped(
+                &mut b,
+                entity,
+                swing,
+                *id,
+                Material::Skin(Skin::SheepFur),
+                false,
+            ),
+            // The Aether's animals (`pet::PHYG` to `pet::AERBUNNY`); one whose texture has no
+            // layer this frame waits for one.
+            Kind::Mob(id @ 157..=160) => {
+                if aether(&mut b, entity, swing, *id, now).is_none() {
+                    continue;
+                }
+            }
             Kind::Mob(50) => {
                 // RenderCreeper.updateCreeperScale: it bulges as the fuse burns, with a tremble.
                 let flash = entity.mob_animation.flash(entity.partial_tick(now));
@@ -818,6 +840,16 @@ fn build_filtered<'a>(
             Kind::Mob(52) => spider(&mut b, entity, now),
             Kind::Mob(93) => chicken(&mut b, entity, swing, time),
             Kind::Mob(95) => wolf(&mut b, entity, swing, now),
+            Kind::Mob(crate::pet::CAT) => {
+                // Every texture layer is taken this frame: the cat waits for one.
+                let coat = crate::pet::Coat::from_index(entity.byte(18));
+                let Some(layer) = crate::emote::model::layers::layer(&crate::pet::texture(coat))
+                else {
+                    continue;
+                };
+                b.material = Material::Wide(layer);
+                cat(&mut b, entity, now);
+            }
             Kind::Mob(55) => {
                 let size = f32::from(entity.byte(16).max(1));
                 let squish =
@@ -832,8 +864,14 @@ fn build_filtered<'a>(
                 b.material = Material::SlimeShell;
                 b.add(Part::java([0.; 3], [-4., 16., -4.], [8.; 3], [0, 0]));
             }
-            Kind::Mob(56) => {
-                b.scale *= 4.5; // RenderGhast with the multiplayer attack counter at zero.
+            Kind::Mob(id @ (56 | crate::pet::MINI_GHAST)) => {
+                // RenderGhast with the multiplayer attack counter at zero; a pet's mini ghast
+                // (`pet`) is the same model small, and smaller still when young.
+                b.scale *= match (*id, entity.byte(12)) {
+                    (56, _) => 4.5,
+                    (_, 0) => crate::pet::GHAST_SCALE.0,
+                    _ => crate::pet::GHAST_SCALE.1,
+                };
                 b.add(Part::java(
                     [0., 8., 0.],
                     [-8., -8., -8.],
@@ -1489,12 +1527,84 @@ pub fn preview() -> (crate::terrain::Terrain, Entities) {
             )
             .unwrap();
     }
+    // The pets (`pet`): a cat of each coat, one of them sitting and one young.
+    for (index, coat) in crate::pet::Coat::ALL.into_iter().enumerate() {
+        let metadata = Metadata::from([
+            (12, u8::from(index == 2)),
+            (16, 4 | u8::from(index == 1)),
+            (18, coat as u8),
+        ]);
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 12 + index as i32,
+                    kind: Kind::Mob(crate::pet::CAT),
+                    position: glam::DVec3::new(3.75 + index as f64 * 3.5, 1., 14.5),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata,
+                },
+                now,
+            )
+            .unwrap();
+    }
+    // And the young of the farm animals a pet can be.
+    for (index, id) in [90, 91, 92, 93].into_iter().enumerate() {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 16 + index as i32,
+                    kind: Kind::Mob(id),
+                    position: glam::DVec3::new(3.75 + index as f64 * 3.5, 1., 9.5),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::from([(12, 1)]),
+                },
+                now,
+            )
+            .unwrap();
+    }
+    // The Aether's animals, the two that fly in the air.
+    for (index, (id, height)) in [(157, 2.5), (158, 2.5), (159, 1.), (160, 1.)]
+        .into_iter()
+        .enumerate()
+    {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 22 + index as i32,
+                    kind: Kind::Mob(id),
+                    position: glam::DVec3::new(5.5 + index as f64 * 3., height, 4.5),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::new(),
+                },
+                now,
+            )
+            .unwrap();
+    }
+    // And the mini ghast, grown and young, in the air as it keeps.
+    for (index, young) in [0, 1].into_iter().enumerate() {
+        entities
+            .apply(
+                Update::Spawn {
+                    id: 20 + index as i32,
+                    kind: Kind::Mob(crate::pet::MINI_GHAST),
+                    position: glam::DVec3::new(0.75, 2.5, 12. - index as f64 * 2.5),
+                    yaw: 0.,
+                    pitch: 0.,
+                    metadata: Metadata::from([(12, young)]),
+                },
+                now,
+            )
+            .unwrap();
+    }
     (terrain, entities)
 }
 
 mod models;
 mod props;
-use models::{biped, biped_pose, chicken, creeper, quadruped, spider, wolf};
+use models::{aether, biped, biped_pose, cat, chicken, creeper, quadruped, spider, wolf};
 #[cfg(test)]
 use models::{classic_idle, classic_pose};
 
