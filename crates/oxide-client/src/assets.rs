@@ -953,6 +953,11 @@ fn decode_image(bytes: &[u8]) -> Result<RgbaImage> {
 mod tests;
 
 fn pack_text(bytes: &[u8]) -> String {
+    // A pack saved as UTF-8 reads the same on every platform. Beta would garble it on
+    // Windows, where a legacy code page shows each of its multi-byte characters as two.
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
     // TexturePackCustom.func_6485_a: InputStreamReader uses the platform default charset.
     #[cfg(windows)]
     {
@@ -983,10 +988,7 @@ fn pack_text(bytes: &[u8]) -> String {
     // Elsewhere the default charset is UTF-8, but packs were written on Windows: a single
     // 0xA7 byte is § in cp1252, and Java's lossy decoding would leave its code letter showing.
     // Text that is not UTF-8 is read as Latin-1, which agrees with cp1252 on §.
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) => bytes.iter().map(|&byte| char::from(byte)).collect(),
-    }
+    bytes.iter().map(|&byte| char::from(byte)).collect()
 }
 
 /// Metadata is cached by the same filename/length/modification-time identity as Beta.
