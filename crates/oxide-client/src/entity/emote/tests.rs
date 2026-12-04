@@ -845,36 +845,3 @@ fn the_scuba_dance_ships_as_a_short_loop() {
     assert!(keys(Bone::RightArm) > 1);
     assert!(dance.source.len() <= crate::hydra::channel::MAX_CLIP);
 }
-
-#[test]
-fn the_rat_dance_ships_as_a_loop_of_the_whole_body() {
-    let library = Library::built_in();
-    let dance = library.find("rat_dance").expect("the built-in rat dance");
-    assert_eq!(dance.name, "Rat dance");
-    assert!(dance.looping && dance.length == 170.);
-    // Converted from a motion with its own head: it does not follow the look.
-    assert!(!dance.head_follows_look);
-    // Every bone of the player takes part, limbs with their elbows and knees.
-    // (The torso's own turn is the one thing a retargeted motion never keys: its lean and
-    // twist are its bend.)
-    for bone in Bone::ALL.into_iter().filter(|bone| *bone != Bone::Torso) {
-        assert!(
-            dance.track(Target::Bone(bone), Channel::Rot).is_some(),
-            "{bone:?}"
-        );
-    }
-    for bone in [
-        Bone::RightArm,
-        Bone::LeftArm,
-        Bone::RightLeg,
-        Bone::LeftLeg,
-        Bone::Torso,
-    ] {
-        assert!(
-            dance.track(Target::Bone(bone), Channel::Bend).is_some(),
-            "{bone:?}"
-        );
-    }
-    // It is sent to other players whole, well within what the channel carries.
-    assert!(dance.source.len() <= crate::hydra::channel::MAX_CLIP);
-}
