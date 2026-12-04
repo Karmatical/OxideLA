@@ -290,6 +290,7 @@ impl App {
         renderer.reload_assets(&atlas);
         // Set before the remesh below, which sorts faces by these tiles.
         mesh::set_opaque_tiles(atlas.opaque_tiles());
+        mesh::set_item_grass_tint(&atlas.colors);
         self.appearances = appearances;
         self.atlas = atlas;
         self.minimap_palette = minimap::Palette::from_atlas(&self.atlas.pixels);
@@ -328,8 +329,17 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) -> Result<()> {
         use gui::{Action, Screen};
-        if !matches!(action, Action::SetSlider(..)) && self.gui.release_slider() {
-            self.persist_options();
+        if !matches!(action, Action::SetSlider(..)) {
+            let save_on_release = self.gui.release_slider();
+            // GuiOptions.actionPerformed: these buttons save the current options.
+            let save_from_options = self.gui.screen == Screen::Options
+                && matches!(
+                    action,
+                    Action::VideoSettings | Action::Controls | Action::SettingsDone
+                );
+            if save_on_release || save_from_options {
+                self.persist_options();
+            }
         }
         match action {
             Action::OpenChatLink => {
@@ -436,6 +446,12 @@ impl App {
                 self.persist_options();
             }
             Action::CancelLogoText => self.gui.finish_logo_text(false),
+            Action::EditPetName => self.gui.edit_pet_name(),
+            Action::SavePetName => {
+                self.gui.finish_pet_name(true);
+                self.persist_options();
+            }
+            Action::CancelPetName => self.gui.finish_pet_name(false),
             Action::ClearAppearanceCache => {
                 self.gui.appearance_cache_notice.clear();
                 let wake = self.wake.clone();
@@ -592,9 +608,7 @@ impl App {
             }
             Action::SetSlider(setting, value) => {
                 let lighting = (self.gui.options.fancy, self.gui.options.smooth_lighting);
-                self.gui
-                    .options
-                    .set_slider(setting, f32::from(value) / 10000.);
+                self.gui.options.set_slider(setting, value);
                 self.apply_options(
                     lighting != (self.gui.options.fancy, self.gui.options.smooth_lighting),
                 );
@@ -928,6 +942,10 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) {
         use gui::{Action, Screen};
+        if self.gui.screen == Screen::EmoteEditor {
+            self.emote_editor_key(key, text);
+            return;
+        }
         if self.gui.screen == Screen::ItemsControls && self.item_bind_key(key) {
             return;
         }
@@ -1068,6 +1086,7 @@ impl App {
                 | Screen::Waypoints => self.menu_action(Action::SettingsDone, event_loop),
                 Screen::AddWaypoint => self.menu_action(Action::CancelWaypoint, event_loop),
                 Screen::LogoText => self.menu_action(Action::CancelLogoText, event_loop),
+                Screen::PetName => self.menu_action(Action::CancelPetName, event_loop),
                 Screen::LoginSettings => self.menu_action(Action::LoginBack, event_loop),
                 Screen::SaveLogin => self.menu_action(Action::LoginDecline, event_loop),
                 // GuiScreen.keyTyped: Escape closes the options to the game, or to the title.
@@ -1155,6 +1174,8 @@ impl App {
                     self.menu_action(Action::SaveWaypoint, event_loop);
                 } else if self.gui.screen == Screen::LogoText {
                     self.menu_action(Action::SaveLogoText, event_loop);
+                } else if self.gui.screen == Screen::PetName {
+                    self.menu_action(Action::SavePetName, event_loop);
                 } else if self.gui.screen == Screen::LoginSettings {
                     self.menu_action(Action::LoginSave, event_loop);
                 } else if self.gui.screen == Screen::CreateWorld {
@@ -1211,7 +1232,7 @@ impl App {
 
 /// Show `path` in the system file manager. Never hands it to a generic opener such as
 /// xdg-open, which may give folders to a browser or an editor.
-fn open_folder(path: &std::path::Path) -> Result<()> {
+pub(super) fn open_folder(path: &std::path::Path) -> Result<()> {
     #[cfg(target_os = "windows")]
     std::process::Command::new("explorer.exe")
         .arg(path)

@@ -96,7 +96,12 @@ impl Gui {
         self.draw_background(&mut b, w, h);
         let pointed = self.draw_screen(&mut b, w, h, mouse);
         self.draw_minimap_panel(&mut b, w, h, local_look);
-        self.draw_buttons(&mut b, w, h, mouse);
+        let sensitivity_mouse = if self.screen == Screen::Options {
+            sensitivity_pointer(cursor, size, (w, h))
+        } else {
+            mouse
+        };
+        self.draw_buttons(&mut b, w, h, mouse, sensitivity_mouse);
         self.draw_item_screens_over(&mut b, w, h, mouse);
         if self.screen == Screen::Achievements {
             // Keyboard.getKeyName of the inventory key, for the first achievement's note.
@@ -187,6 +192,7 @@ impl Gui {
                     | Screen::OxideSettings
                     | Screen::Credits
                     | Screen::LogoText
+                    | Screen::PetName
                     | Screen::Performance
                     | Screen::Controls
             ) && self.options_parent == Screen::Main)
@@ -212,6 +218,7 @@ impl Gui {
                 | Screen::OxideSettings
                 | Screen::Credits
                 | Screen::LogoText
+                | Screen::PetName
                 | Screen::Performance
                 | Screen::Controls
                 | Screen::Statistics
@@ -253,6 +260,7 @@ impl Gui {
             // GuiIngameMenu.drawScreen: the save notice pulses for the menu's first second.
             Screen::Pause => self.draw_pause(b, w, h),
             Screen::LogoText => self.draw_logo_text(b, w),
+            Screen::PetName => self.draw_pet_name(b, w),
             Screen::Waypoints => self.draw_waypoints(b, w),
             Screen::AddWaypoint => {
                 b.center("Add Waypoint", w / 2., 48., [1.; 3]);
@@ -739,6 +747,36 @@ impl Gui {
         b.center("Game menu", w / 2., 40., [1.; 3]);
     }
 
+    fn draw_pet_name(&self, b: &mut Builder<'_>, w: f32) {
+        b.center("Pet Name", w / 2., 20., [1.; 3]);
+        // The name as it will show over the pet.
+        let name = crate::pet::name_text(&self.input);
+        if name.is_empty() {
+            b.center("No name", w / 2., 60., [0.5; 3]);
+        } else {
+            let width = b.width(&name);
+            b.alpha(
+                [w / 2. - width / 2. - 2., 58., width + 4., 12.],
+                [0.; 3],
+                0.25,
+            );
+            b.center(&name, w / 2., 60., [1.; 3]);
+        }
+        b.text(
+            "Name (up to 32 characters; empty for none)",
+            w / 2. - 100.,
+            108.,
+            [0.75; 3],
+        );
+        self.text_field(b, w / 2. - 100., 124., &self.input, true);
+        b.center("Colors: & and one of these", w / 2., 152., [0.75; 3]);
+        let codes: String = "0123456789abcdef"
+            .chars()
+            .map(|code| format!("\u{a7}{code}{code} "))
+            .collect();
+        b.center(codes.trim_end(), w / 2., 164., [1.; 3]);
+    }
+
     fn draw_logo_text(&self, b: &mut Builder<'_>, w: f32) {
         b.center("Classic 3D Logo Text", w / 2., 20., [1.; 3]);
         classic_logo(b, w, &crate::settings::logo_text(&self.input));
@@ -1024,7 +1062,14 @@ impl Gui {
         }
     }
 
-    fn draw_buttons(&self, b: &mut Builder<'_>, w: f32, h: f32, mouse: [f32; 2]) {
+    fn draw_buttons(
+        &self,
+        b: &mut Builder<'_>,
+        w: f32,
+        h: f32,
+        mouse: [f32; 2],
+        sensitivity_mouse: [f32; 2],
+    ) {
         for button in buttons(self, w, h) {
             if matches!(button.action, Action::ServerSelect(_)) {
                 continue;
@@ -1036,6 +1081,11 @@ impl Gui {
                 self.options.slider(setting)
             } else {
                 None
+            };
+            let mouse = if button.action == Action::Change(Setting::Sensitivity) {
+                sensitivity_mouse
+            } else {
+                mouse
             };
             if let Action::OpenCredit(url) = button.action {
                 let [x, y, width, _] = button.rect;
@@ -1140,11 +1190,21 @@ impl Gui {
                 if open || time.elapsed().as_secs_f32() < 10. {
                     let age = time.elapsed().as_secs_f32();
                     let plain = crate::chat_links::plain(message);
-                    let links = if self.options.chat_links {
+                    let mut links = if self.options.chat_links {
                         crate::chat_links::links(&plain)
                     } else {
                         Vec::new()
                     };
+                    // The game's own file, so it links whatever the website setting says.
+                    if let Some(name) = plain
+                        .strip_prefix(SCREENSHOT_SAVED)
+                        .filter(|name| self.screenshots.iter().any(|shot| shot == name))
+                    {
+                        links = vec![(
+                            plain.len() - name.len()..plain.len(),
+                            SCREENSHOT_LINK.into(),
+                        )];
+                    }
                     let message = if self.options.chat_colors {
                         message
                     } else {

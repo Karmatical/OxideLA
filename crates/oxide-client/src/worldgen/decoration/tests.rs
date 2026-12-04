@@ -60,8 +60,8 @@ impl Level for Area<'_> {
         if !self.chunks.contains_key(&key) {
             let chunk = self.generator.chunk(key.0, key.1);
             self.generator.provided(key.0, key.1);
-            light_queue::generated(self, key, &chunk);
             self.chunks.insert(key, chunk);
+            light_queue::added(self, key);
         }
         &self.chunks[&key]
     }

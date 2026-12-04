@@ -21,6 +21,8 @@ impl App {
         }
         self.advance_entities(now);
         self.update_local_player(now, dt);
+        self.update_pet(now);
+        self.update_emote(now, dt);
         let view = self.frame_view(now);
         self.update_surroundings(&view);
         self.build_entities(&view, now);
@@ -30,6 +32,12 @@ impl App {
         self.build_effects(&view, now);
         self.gui.minimap_access = self.multiplayer_minimap_access();
         self.build_ui(&view, now);
+        // The textures of the emote models this frame's meshes drew for the first time.
+        if let Some(renderer) = &mut self.renderer {
+            for (layer, pixels) in emote::model::layers::take_uploads() {
+                renderer.upload_player_texture(layer, &pixels);
+            }
+        }
         if let Some(renderer) = &mut self.renderer
             && let Err(error) = renderer
                 .draw(&view, self.frame_log.is_some())
@@ -225,6 +233,9 @@ impl App {
         self.hud.portal = self.player.portal(portal);
         self.camera.set_portal(self.hud.portal, self.hud.ticks());
         self.camera.set_eye_dip(self.player.eye_dip());
+        if let Some(view) = self.emote_editor_camera() {
+            return view;
+        }
         if let Some((terrain, bed)) = terrain.zip(self.remote.as_ref().and_then(|s| s.sleeping)) {
             // EntityLiving.onLivingUpdate still moves a sleeper: laid 0.7375 up, the
             // 0.2 block box drops onto the bed's top, 0.5625, within three ticks.
@@ -357,6 +368,8 @@ impl App {
             // RenderGlobal.renderEntities passes a sleeper's own body, but its 0.2 block
             // box lies under the bed camera's view, so the frustum check drops it.
             if self.hud.third_person && !self.hud.sleeping && !self.options.entity_preview {
+                // The emote editor shows the player in full light, wherever it stands.
+                let terrain = terrain.filter(|_| self.emote_editor.is_none());
                 entities_mesh.append(entity_mesh::build_world_appearance(
                     &self.local_entities,
                     now,
@@ -375,6 +388,18 @@ impl App {
                     Some(&self.appearances),
                 ));
             }
+            // The pet, which the emote editor's view of the player leaves out.
+            if self.emote_editor.is_none() {
+                entities_mesh.append(entity_mesh::build_world_appearance(
+                    &self.pet.entities,
+                    now,
+                    self.animation_start.elapsed().as_secs_f32(),
+                    terrain,
+                    origin,
+                    view.forward(),
+                    None,
+                ));
+            }
             let (ghost, labels) = if self.hud_visible {
                 entities.map_or_else(
                     || (Mesh::default(), Mesh::default()),
@@ -391,6 +416,21 @@ impl App {
             } else {
                 (Mesh::default(), Mesh::default())
             };
+            let (mut ghost, mut labels) = (ghost, labels);
+            if self.hud_visible && self.emote_editor.is_none() {
+                let options = &self.gui.options;
+                let (faint, plain) = nameplates::pet(
+                    &self.pet.entities,
+                    &pet::name_text(&options.pet_name),
+                    options.pet.name_height(options.pet_kitten),
+                    now,
+                    origin,
+                    view.forward(),
+                    &self.atlas.ui.glyph_widths,
+                );
+                ghost.append(faint);
+                labels.append(plain);
+            }
             renderer.replace_labels(&ghost, &labels);
             renderer.replace_relative_entities(&entities_mesh, origin);
             let mut shadows = match (self.gui.options.entity_shadows, entities, terrain) {
@@ -410,6 +450,18 @@ impl App {
             {
                 shadows.append(entity_shadows::build(
                     &self.local_entities,
+                    terrain,
+                    now,
+                    origin,
+                    self.camera.precise_position(),
+                ));
+            }
+            if self.gui.options.entity_shadows
+                && self.emote_editor.is_none()
+                && let Some(terrain) = terrain
+            {
+                shadows.append(entity_shadows::build(
+                    &self.pet.entities,
                     terrain,
                     now,
                     origin,
@@ -494,7 +546,8 @@ impl App {
             .map(|s| &s.terrain)
             .or(self.offline.as_ref());
         if let Some(renderer) = &mut self.renderer {
-            let target = if self.hud_visible && !view.zoomed() {
+            // The emote editor's view is of the player, not of what the player looks at.
+            let target = if self.hud_visible && !view.zoomed() && self.emote_editor.is_none() {
                 self.target.and_then(|t| {
                     if let targeting::Target::Block(h) = t {
                         Some(h)
@@ -551,6 +604,14 @@ impl App {
             let size = window.inner_size();
             self.touch_mesh((size.width, size.height))
         });
+        let wheel_ui = self.window.as_ref().and_then(|window| {
+            let size = window.inner_size();
+            self.emote_wheel_mesh((size.width, size.height))
+        });
+        let editor_ui = self.window.as_ref().and_then(|window| {
+            let size = window.inner_size();
+            self.emote_editor_mesh(view, (size.width, size.height))
+        });
         let inventory = self
             .remote
             .as_ref()
@@ -564,6 +625,7 @@ impl App {
             let ui_started = Instant::now();
             let size = self.window.as_ref().unwrap().inner_size();
             let size = (size.width, size.height);
+            self.gui.sample_sensitivity_drag(self.cursor, size);
             if self.gui.screen == gui::Screen::Multiplayer {
                 self.gui.clamp_server_scroll(size);
                 renderer.sync_server_icons(
@@ -581,9 +643,12 @@ impl App {
                 self.hud.look,
             );
             let world_ui = self.gui.shows_world();
+            // The emote editor has the screen to itself: no hotbar or chat under its panels.
+            let editing = self.emote_editor.is_some();
             let (mut ui, crosshair, window_ui) = if world_ui
                 && (self.hud_visible || inventory.window.is_some())
                 && !self.options.entity_preview
+                && !editing
             {
                 self.hud.build_layers(
                     inventory,
@@ -650,6 +715,7 @@ impl App {
             }
             let minimap_ms = minimap_started.elapsed().as_secs_f64() * 1000.;
             if world_ui
+                && !editing
                 && (self.hud_visible
                     || self.gui.screen != gui::Screen::Game
                     || inventory.window.is_some())
@@ -699,10 +765,17 @@ impl App {
                 item_browser::draw_tooltip(&mut b, &text, at);
                 ui.append(b.mesh);
             }
+            if let Some(wheel) = wheel_ui {
+                ui.append(wheel);
+            }
+            if let Some(editor) = editor_ui {
+                ui.append(editor);
+            }
             let show_crosshair = self.hud_visible
                 && self.gui.screen == gui::Screen::Game
                 && inventory.window.is_none()
-                && self.items.viewer.is_none();
+                && self.items.viewer.is_none()
+                && !self.emote_wheel.open;
             #[cfg(target_arch = "wasm32")]
             ui.append(touch_ui.unwrap_or_default());
             renderer.replace_ui(&ui, !show_crosshair);

@@ -4,20 +4,33 @@ use super::*;
 
 impl App {
     pub(super) fn left_pressed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.gui.screen == gui::Screen::EmoteEditor {
+            self.emote_editor_button(false, true);
+            return;
+        }
         if self.gui.screen != gui::Screen::Game {
             let size = self.window.as_ref().unwrap().inner_size();
             // GuiControlsHMI.mouseClicked: a click off the waiting key's button lets it go.
             if self.gui.screen == gui::Screen::ItemsControls {
                 self.gui.item_binding = None;
             }
-            if self
+            match self
                 .gui
                 .click_chat_link(self.cursor, (size.width, size.height))
             {
-                if !self.gui.options.chat_link_prompt {
-                    self.menu_action(gui::Action::OpenChatLink, event_loop);
+                Some(gui::ChatLink::Web) => {
+                    if !self.gui.options.chat_link_prompt {
+                        self.menu_action(gui::Action::OpenChatLink, event_loop);
+                    }
+                    return;
                 }
-                return;
+                Some(gui::ChatLink::Screenshots) => {
+                    if let Err(e) = menu::open_folder(&settings::root().join("screenshots")) {
+                        eprintln!("Could not open the screenshots folder: {e:#}");
+                    }
+                    return;
+                }
+                None => {}
             }
             if let Some(a) = self.gui.click(self.cursor, (size.width, size.height)) {
                 self.effects.ui_click();
@@ -27,6 +40,8 @@ impl App {
         }
         if self.item_browser_active() {
             self.item_press(0);
+        } else if self.emote_wheel.open {
+            self.emote_wheel_button(true);
         } else if self.captured {
             self.attacking = true;
             if self.hand.left_click(self.target.is_none()) {
@@ -42,6 +57,13 @@ impl App {
     }
 
     pub(super) fn left_released(&mut self) {
+        if self.gui.screen == gui::Screen::EmoteEditor {
+            self.emote_editor_button(false, false);
+            return;
+        }
+        if self.emote_wheel.open {
+            self.emote_wheel_button(false);
+        }
         self.attacking = false;
         self.gui.release_server_scroll();
         self.gui.release();
@@ -66,6 +88,10 @@ impl App {
 
     pub(super) fn cursor_moved(&mut self, position: winit::dpi::PhysicalPosition<f64>) {
         self.cursor = [position.x as f32, position.y as f32];
+        if self.gui.screen == gui::Screen::EmoteEditor {
+            self.emote_editor_moved();
+            return;
+        }
         let size = self.window.as_ref().unwrap().inner_size();
         self.gui
             .drag_server_list(self.cursor, (size.width, size.height));
@@ -93,6 +119,23 @@ impl App {
     }
 
     pub(super) fn right_button(&mut self, state: ElementState) {
+        if self.gui.screen == gui::Screen::EmoteEditor {
+            self.emote_editor_button(true, state == ElementState::Pressed);
+            return;
+        }
+        // A right click on the open wheel edits the emote under the pointer, or starts a new
+        // one where there is none.
+        if self.emote_wheel.open {
+            // The editor is a developer's tool: only debug builds open it.
+            if cfg!(debug_assertions) && state == ElementState::Pressed {
+                let clip = self
+                    .emote_wheel
+                    .selected(&self.emote_layout)
+                    .and_then(|id| self.emotes.find(id).cloned());
+                self.open_emote_editor(clip);
+            }
+            return;
+        }
         if state == ElementState::Released {
             if let Some(s) = &mut self.remote {
                 s.inventory.pointer_up(1);
@@ -116,6 +159,15 @@ impl App {
 
     /// Turns the view by the mouse's pixels, or by a controller's stick counted in them.
     pub(super) fn turn_view(&mut self, dx: f64, dy: f64) {
+        // The open emote wheel takes the mouse: it steers the pointer, not the view.
+        if self.emote_wheel.open {
+            if let Some(window) = &self.window {
+                let size = window.inner_size();
+                let scale = hud::gui_size((size.width, size.height)).0;
+                self.emote_wheel.moved(dx, dy, scale);
+            }
+            return;
+        }
         let zoom = self.zoom_held();
         // EntityRenderer.updateCameraAndRender: zoom uses a quarter of the usual sensitivity.
         let factor = self.gui.options.mouse_factor() * if zoom { 0.25 } else { 1. };
@@ -136,6 +188,7 @@ impl App {
 
     pub(super) fn mouse_wheel(&mut self, delta: MouseScrollDelta) {
         match self.gui.screen {
+            gui::Screen::EmoteEditor => self.emote_editor_wheel(wheel_notches(delta)),
             gui::Screen::Multiplayer => self.scroll_server_list(delta),
             gui::Screen::Singleplayer | gui::Screen::TexturePacks | gui::Screen::Statistics => {
                 self.scroll_list(delta)
@@ -193,6 +246,12 @@ impl App {
         };
         let steps = self.wheel.trunc() as i32;
         self.wheel -= f64::from(steps);
+        if self.emote_wheel.open {
+            if steps != 0 {
+                self.emote_wheel.scroll(steps, &self.emote_layout);
+            }
+            return;
+        }
         if self.zoom_held() {
             if steps != 0 {
                 self.camera.scroll_zoom(steps);
@@ -229,6 +288,11 @@ impl App {
             if event.state == ElementState::Released {
                 self.reset_zoom();
             }
+        }
+        if key == self.gui.options.bindings[settings::EMOTE_BINDING]
+            && event.state == ElementState::Released
+        {
+            self.release_emote_wheel();
         }
         if matches!(
             key,
@@ -414,17 +478,33 @@ impl App {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        let path = settings::root().join(format!("screenshots/oxide-{time}.png"));
+        let name = format!("oxide-{time}.png");
+        let path = settings::root().join("screenshots").join(&name);
         let terrain = self
             .remote
             .as_ref()
             .map(|s| &s.terrain)
             .or(self.offline.as_ref());
         let view = self.camera.view(self.perspective, terrain);
-        if let Some(renderer) = &mut self.renderer
-            && let Err(error) = renderer.snapshot(&view, &path)
-        {
-            eprintln!("Screenshot failed: {error:#}");
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        // ScreenShotHelper.saveScreenshot's chat line, added after the capture so it isn't in it.
+        let line = match renderer.snapshot(&view, &path) {
+            Ok(()) => {
+                self.gui.screenshots.push(name.clone());
+                format!("{}{name}", gui::SCREENSHOT_SAVED)
+            }
+            Err(error) => {
+                eprintln!("Screenshot failed: {error:#}");
+                format!("Failed to save: {error}")
+            }
+        };
+        if let Some(session) = &mut self.remote {
+            session.chat.push_back((line, Instant::now()));
+            while session.chat.len() > 100 {
+                session.chat.pop_front();
+            }
         }
     }
 }

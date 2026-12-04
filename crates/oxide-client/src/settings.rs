@@ -121,6 +121,8 @@ pub enum Setting {
     DebugPerformance,
     DisableOsmCosmetics,
     MenuLogo,
+    Pet,
+    PetAge,
     Renderer,
     Minimap,
     MapZoom,
@@ -224,7 +226,12 @@ impl Setting {
             Self::MapPlayerMarkerShape | Self::MapPlayerMarkerColor
         )
     }
-    pub const OXIDE: [Self; 2] = [Self::MenuLogo, Self::DebugWatermark];
+    pub const OXIDE: [Self; 4] = [
+        Self::MenuLogo,
+        Self::DebugWatermark,
+        Self::Pet,
+        Self::PetAge,
+    ];
     pub const MULTIPLAYER: [Self; 9] = [
         Self::ChatVisible,
         Self::ChatColors,
@@ -405,7 +412,7 @@ pub struct Settings {
     pub music: u8,
     pub sound: u8,
     pub invert_mouse: bool,
-    pub sensitivity: u16,
+    pub sensitivity: f32,
     pub difficulty: u8,
     pub fancy: bool,
     pub render_distance: u8,
@@ -451,13 +458,29 @@ pub struct Settings {
     pub disable_osm_cosmetics: bool,
     pub menu_logo: MenuLogo,
     pub classic_logo_text: String,
+    /// The animal that follows the player, drawn by this client alone (`pet`).
+    pub pet: crate::pet::Pet,
+    /// Whether the pet is a young one.
+    pub pet_kitten: bool,
+    /// The pet's name as typed, `&` color codes and all; empty for none (`pet::name_text`).
+    pub pet_name: String,
+    /// The emote wheel's slots in order, by clip id; an empty name is an empty slot.
+    pub emote_wheel: Vec<String>,
+    /// Which arrangement of the wheel `emote_wheel` was saved under (`EMOTE_WHEEL_VERSION`).
+    pub emote_wheel_version: u8,
     pub bindings: Vec<KeyCode>,
 }
 pub const CHAT_BINDING: usize = 8;
 pub const ZOOM_BINDING: usize = 12;
 /// Oxide's minimap keys follow the Controls screen's; they have their own page.
 pub const MINIMAP_BINDINGS: std::ops::Range<usize> = 13..17;
-pub const CONTROLS: [(&str, KeyCode); 17] = [
+/// The wheel's arrangement now: 3 since the rat dance took the hat tip's place on the first
+/// page, the hat tip going to the page after.
+pub const EMOTE_WHEEL_VERSION: u8 = 3;
+/// Held to open the emote wheel. It follows the minimap's keys, so files saved before it
+/// existed keep every key they had.
+pub const EMOTE_BINDING: usize = 17;
+pub const CONTROLS: [(&str, KeyCode); 18] = [
     ("Forward", KeyCode::KeyW),
     ("Back", KeyCode::KeyS),
     ("Left", KeyCode::KeyA),
@@ -475,6 +498,7 @@ pub const CONTROLS: [(&str, KeyCode); 17] = [
     ("Minimap zoom", KeyCode::KeyZ),
     ("Large map", KeyCode::KeyX),
     ("Add waypoint", KeyCode::KeyC),
+    ("Emote wheel", KeyCode::KeyB),
 ];
 impl Default for Settings {
     fn default() -> Self {
@@ -512,7 +536,7 @@ impl Default for Settings {
             music: 100,
             sound: 100,
             invert_mouse: false,
-            sensitivity: 100,
+            sensitivity: 0.5,
             difficulty: 2,
             fancy: true,
             render_distance: 0,
@@ -547,6 +571,9 @@ impl Default for Settings {
             disable_osm_cosmetics: false,
             menu_logo: MenuLogo::Original,
             classic_logo_text: "oxide".into(),
+            pet: crate::pet::Pet::None,
+            pet_kitten: false,
+            pet_name: String::new(),
             chunk_uploads: 2,
             mesh_threads: 0,
             chunk_budget: 0,
@@ -555,6 +582,8 @@ impl Default for Settings {
             entity_shadows: true,
             render_scale: 100,
             texture_pack: String::new(),
+            emote_wheel: Vec::new(),
+            emote_wheel_version: 0,
             bindings: CONTROLS.iter().map(|c| c.1).collect(),
         }
     }
@@ -627,7 +656,7 @@ impl Settings {
         match setting {
             Setting::Music => Some(f32::from(self.music) / 100.),
             Setting::Sound => Some(f32::from(self.sound) / 100.),
-            Setting::Sensitivity => Some(f32::from(self.sensitivity) / 200.),
+            Setting::Sensitivity => Some(self.sensitivity),
             Setting::ChatScale => Some(f32::from(self.chat_scale) / 100. - 0.5),
             Setting::ChatOpacity => Some(f32::from(self.chat_opacity) / 100.),
             Setting::ChatFocusedHeight => Some(f32::from(self.chat_focused_height - 20) / 160.),
@@ -652,7 +681,7 @@ impl Settings {
         match setting {
             Setting::Music => self.music = (value * 100.).round() as u8,
             Setting::Sound => self.sound = (value * 100.).round() as u8,
-            Setting::Sensitivity => self.sensitivity = (value * 200.).round() as u16,
+            Setting::Sensitivity => self.sensitivity = value,
             Setting::ChatScale => self.chat_scale = 50 + (value * 100.).round() as u8,
             Setting::ChatOpacity => self.chat_opacity = (value * 100.).round() as u8,
             Setting::ChatFocusedHeight => {
@@ -690,7 +719,9 @@ impl Settings {
         [15, 9, 11, 13][usize::from(self.chunk_budget.min(3))]
     }
     pub fn mouse_factor(&self) -> f64 {
-        (f64::from(self.sensitivity) / 200. * 0.6 + 0.2).powi(3) * 8.
+        // EntityRenderer.updateCameraAndRender: evaluate the cubic gain in float precision.
+        let base = self.sensitivity * 0.6 + 0.2;
+        f64::from(base * base * base * 8.)
     }
     pub fn label(&self, setting: Setting) -> String {
         use Setting::*;
@@ -779,14 +810,11 @@ impl Settings {
                 }
             ),
             InvertMouse => format!("Invert mouse: {}", on(self.invert_mouse)),
-            Sensitivity => format!(
-                "Sensitivity: {}",
-                match self.sensitivity {
-                    0 => "*yawn*".into(),
-                    200 => "HYPERSPEED!!!".into(),
-                    value => format!("{value}%"),
-                }
-            ),
+            Sensitivity => match self.sensitivity {
+                0. => "Sensitivity: *yawn*".into(),
+                1. => "Sensitivity: HYPERSPEED!!!".into(),
+                value => format!("Sensitivity: {}%", (value * 200.) as u32),
+            },
             Difficulty => format!(
                 "Difficulty: {}",
                 ["Peaceful", "Easy", "Normal", "Hard"][self.difficulty as usize]
@@ -805,6 +833,11 @@ impl Settings {
                 format!("Show OSM Cosmetics: {}", on(!self.disable_osm_cosmetics))
             }
             DebugWatermark => format!("F3 Watermark: {}", on(self.debug_watermark)),
+            Pet => format!("Pet: {}", self.pet.label()),
+            PetAge => format!(
+                "Pet Age: {}",
+                if self.pet_kitten { "Young" } else { "Adult" }
+            ),
             DebugPerformance => format!("F3 Performance Panel: {}", on(self.debug_performance)),
             MenuLogo => format!(
                 "Logo: {}",
@@ -955,7 +988,7 @@ impl Settings {
                 }
             }
             InvertMouse => self.invert_mouse = !self.invert_mouse,
-            Sensitivity => self.sensitivity = (self.sensitivity + 10) % 210,
+            Sensitivity => {}
             Difficulty => self.difficulty = (self.difficulty + 1) % 4,
             Graphics => self.fancy = !self.fancy,
             RenderDistance => self.render_distance = (self.render_distance + 1) % 4,
@@ -1014,6 +1047,8 @@ impl Settings {
             }
             DisableOsmCosmetics => self.disable_osm_cosmetics = !self.disable_osm_cosmetics,
             DebugWatermark => self.debug_watermark = !self.debug_watermark,
+            Pet => self.pet = self.pet.next(),
+            PetAge => self.pet_kitten = !self.pet_kitten,
             DebugPerformance => self.debug_performance = !self.debug_performance,
             MenuLogo => {
                 self.menu_logo = match self.menu_logo {
@@ -1119,7 +1154,18 @@ impl Settings {
         }
         number!(music, 100);
         number!(sound, 100);
-        number!(sensitivity, 200);
+        if let Some(value) = values
+            .get("mouse_sensitivity")
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+        {
+            s.sensitivity = value.clamp(0., 1.);
+        } else if let Some(percent) = values
+            .get("sensitivity")
+            .and_then(|v| v.parse::<u16>().ok())
+        {
+            s.sensitivity = f32::from(percent.min(200)) / 200.;
+        }
         number!(difficulty, 3);
         number!(render_distance, 3);
         number!(gui_scale, 4);
@@ -1202,6 +1248,16 @@ impl Settings {
         number!(map_menu_hint_size, 2);
         boolean!(disable_osm_cosmetics, "disable_osm_cosmetics");
         boolean!(debug_watermark, "debug_watermark");
+        boolean!(pet_kitten, "pet_kitten");
+        if let Some(v) = values.get("pet") {
+            s.pet = crate::pet::Pet::from_key(v);
+        }
+        if let Some(v) = values
+            .get("pet_name")
+            .and_then(|v| serde_json::from_str::<String>(v).ok())
+        {
+            s.pet_name = crate::pet::clean_name(&v);
+        }
         boolean!(debug_performance, "debug_performance");
         boolean!(invert_mouse, "invert_mouse");
         boolean!(fancy, "fancy");
@@ -1222,6 +1278,12 @@ impl Settings {
         }
         if let Some(v) = values.get("texture_pack") {
             s.texture_pack = serde_json::from_str(v).unwrap_or_default();
+        }
+        if let Some(v) = values.get("emote_wheel") {
+            s.emote_wheel = serde_json::from_str(v).unwrap_or_default();
+        }
+        if let Some(v) = values.get("emote_wheel_version") {
+            s.emote_wheel_version = v.parse().unwrap_or(0);
         }
         s.menu_logo = match values.get("menu_logo").map(String::as_str) {
             Some("classic") => MenuLogo::Classic,
@@ -1278,19 +1340,33 @@ impl Settings {
             });
             s.bindings[i] = key;
         }
+        // The emote wheel's key is newer than any of those: where an older file already uses
+        // it, that action keeps it and the wheel takes a free key.
+        let earlier = &s.bindings[..EMOTE_BINDING];
+        let emote = values
+            .get(&format!("key_{EMOTE_BINDING}"))
+            .and_then(|v| parse_key(v))
+            .unwrap_or_else(|| {
+                std::iter::once(CONTROLS[EMOTE_BINDING].1)
+                    .chain(bindable_keys())
+                    .find(|key| !earlier.contains(key))
+                    .expect("more bindable keys than actions")
+            });
+        s.bindings[EMOTE_BINDING] = emote;
         s
     }
     pub fn save(&self, path: &Path) -> Result<()> {
         let mut values = read(path);
         values.remove("december_snow");
         values.remove("hydra_flight_bindings");
+        values.remove("sensitivity");
+        values.insert("mouse_sensitivity".into(), self.sensitivity.to_string());
         values.insert("oxide_flight_bindings".into(), "true".into());
         macro_rules! put {($($field:ident),*)=>{$(values.insert(stringify!($field).into(),self.$field.to_string());)*};}
         put!(
             music,
             sound,
             invert_mouse,
-            sensitivity,
             difficulty,
             fancy,
             render_distance,
@@ -1372,7 +1448,21 @@ impl Settings {
             "texture_pack".into(),
             serde_json::to_string(&self.texture_pack)?,
         );
+        values.insert(
+            "emote_wheel".into(),
+            serde_json::to_string(&self.emote_wheel)?,
+        );
+        values.insert(
+            "emote_wheel_version".into(),
+            self.emote_wheel_version.to_string(),
+        );
         values.insert("menu_logo".into(), self.menu_logo.key().into());
+        values.insert("pet".into(), self.pet.key().into());
+        values.insert("pet_kitten".into(), self.pet_kitten.to_string());
+        values.insert(
+            "pet_name".into(),
+            serde_json::to_string(&crate::pet::clean_name(&self.pet_name))?,
+        );
         values.insert(
             "classic_logo_text".into(),
             serde_json::to_string(&logo_text(&self.classic_logo_text))?,

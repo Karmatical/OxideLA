@@ -1075,6 +1075,7 @@ fn packet_session() -> Result<PacketSession> {
         version: protocol::Version::Beta173,
         address: String::new(),
         username: String::new(),
+        hydra: crate::hydra::HydraChannel::default(),
     };
     Ok((Session::from_connection(connection), packets, sent, peer))
 }
@@ -3437,5 +3438,477 @@ fn alpha_server_roundtrip() -> Result<()> {
     println!(
         "{version} VERIFIED: detection, /give, placing, digging, wear, chest storage, inventory kept across rejoin"
     );
+    Ok(())
+}
+
+#[test]
+fn hydra_channel_rejects_bad_offers() {
+    let channel = crate::hydra::HydraChannel::default();
+    assert!(
+        channel.establish("127.0.0.1", 25570, 2, "t").is_err(),
+        "version"
+    );
+    assert!(channel.establish("127.0.0.1", 0, 1, "t").is_err(), "port 0");
+    assert!(
+        channel.establish("127.0.0.1", 70_000, 1, "t").is_err(),
+        "port range"
+    );
+    assert!(channel.establish("", 25570, 1, "t").is_err(), "empty host");
+    assert!(
+        channel.establish("127.0.0.1", 25570, 1, "").is_err(),
+        "empty token"
+    );
+    assert!(
+        channel
+            .establish("127.0.0.1", 25570, 1, &"t".repeat(65))
+            .is_err(),
+        "long token"
+    );
+    channel.close();
+    assert!(
+        channel.establish("127.0.0.1", 25570, 1, "t").is_err(),
+        "closed"
+    );
+    assert!(channel.multiplexer().is_none());
+    assert!(!channel.send(crate::hydra::channel::emote_stop()));
+}
+
+fn spawn_player(session: &mut Session, id: i32, name: &str, now: Instant) -> Result<()> {
+    session.entities.apply(
+        crate::entities::Update::Spawn {
+            id,
+            kind: crate::entities::Kind::Player(name.into()),
+            position: glam::DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )
+}
+
+fn built_in_emote(id: &str) -> Arc<crate::emote::Clip> {
+    crate::emote::Library::built_in()
+        .find(id)
+        .expect("built-in emote")
+        .clone()
+}
+
+/// The HydraProtocol plugin's side of the channel, as `ConnectionListener` runs it: accept the
+/// client's stream, check its HELLO, welcome it.
+fn accept_hydra_client(
+    listener: &TcpListener,
+    token: &str,
+) -> Result<(tcpmodem::Multiplexer, tcpmodem::VirtualStream)> {
+    use crate::hydra::channel;
+    let (socket, _) = listener.accept()?;
+    let mux = tcpmodem::Multiplexer::new(socket)?;
+    let stream = mux
+        .accept_stream_timeout(Duration::from_secs(5))?
+        .context("the client opened no stream")?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let hello = channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no HELLO")?;
+    ensure!(channel::server::read_hello(&hello)? == token, "wrong token");
+    (&stream).write_all(&channel::server::welcome())?;
+    (&stream).flush()?;
+    Ok((mux, stream))
+}
+
+/// A Hydra server sees the login's dimension marker and offers the channel before its own
+/// Packet1Login; the client connects, presents the offer's token and, once welcomed, emotes
+/// travel both ways. A second offer is ignored.
+#[test]
+fn hydra_server_offer_opens_channel_and_carries_emotes() -> Result<()> {
+    use crate::{hydra::channel, wire::ReadJavaExt};
+    let game = TcpListener::bind("127.0.0.1:0")?;
+    let channel_listener = TcpListener::bind("127.0.0.1:0")?;
+    let game_address = game.local_addr()?;
+    let channel_port = i32::from(channel_listener.local_addr()?.port());
+    let wave = built_in_emote("wave");
+    let server_wave = wave.source.to_string();
+    let server = thread::spawn(move || -> Result<(String, String)> {
+        let (mut peer, _) = game.accept()?;
+        peer.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut read = std::io::BufReader::new(peer.try_clone()?);
+        ensure!(read.read_java_byte()? == 2, "client handshake");
+        read.read_java_string16(16)?;
+        let mut bytes = vec![2];
+        bytes.write_java_string16("-")?;
+        peer.write_all(&bytes)?;
+        ensure!(read.read_java_byte()? == 1, "client login");
+        ensure!(read.read_java_int()? == 14, "protocol 14");
+        read.read_java_string16(16)?;
+        read.read_java_long()?;
+        let dimension = read.read_java_byte()?;
+        ensure!(
+            dimension == protocol::HYDRA_LOGIN_DIMENSION,
+            "marker {dimension}"
+        );
+        let mut bytes = protocol::establish_channel("127.0.0.1", channel_port, 1, "tok-1")?;
+        bytes.extend(protocol::establish_channel(
+            "127.0.0.1",
+            channel_port,
+            1,
+            "tok-2",
+        )?);
+        bytes.push(1); // login: entity id, unused string, seed, dimension
+        bytes.extend(1_i32.to_be_bytes());
+        bytes.write_java_string16("")?;
+        bytes.extend(173_i64.to_be_bytes());
+        bytes.push(0);
+        peer.write_all(&bytes)?;
+
+        let (mux, stream) = accept_hydra_client(&channel_listener, "tok-1")?;
+        // Another player (entity 8) is already waving; then stops.
+        (&stream).write_all(&channel::server::emote_played(
+            8,
+            100,
+            "wave",
+            &server_wave,
+        )?)?;
+        (&stream).flush()?;
+        // The client's own emote arrives with its clip.
+        let frame =
+            channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no EMOTE_PLAY")?;
+        let played = channel::server::read_emote_play(&frame)?;
+        let frame =
+            channel::read_frame(&mut &stream, channel::MAX_FRAME)?.context("no EMOTE_STOP")?;
+        ensure!(frame.kind == channel::EMOTE_STOP, "expected EMOTE_STOP");
+        (&stream).write_all(&channel::server::emote_stopped(8))?;
+        (&stream).flush()?;
+        // Only one channel: a second connection attempt would show up here.
+        channel_listener.set_nonblocking(true)?;
+        ensure!(channel_listener.accept().is_err(), "second offer was used");
+        // The client closes the channel when the game connection goes away.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while mux.is_open() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        ensure!(!mux.is_open(), "channel outlived the game connection");
+        Ok(played)
+    });
+    let connection = Connection::connect(
+        &game_address.to_string(),
+        "Hydra_Test",
+        protocol::Version::Beta173,
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !connection.hydra().is_open() {
+        ensure!(Instant::now() < deadline, "Hydra channel never opened");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        matches!(
+            connection.events.recv_timeout(Duration::from_secs(5))?,
+            Packet::Login { .. }
+        ),
+        "the game login still arrives after the offer"
+    );
+    let mut session = Session::from_connection(connection);
+    session.entities.own_id = Some(1);
+    spawn_player(&mut session, 8, "Waver", Instant::now())?;
+    assert!(session.hydra_open());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        session.advance_remote_emotes(Instant::now());
+        if session.entities.tracked[&8].emote.is_some() {
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "the other player's emote never showed"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    let playing = session.entities.tracked[&8].emote.clone().unwrap();
+    assert_eq!(playing.clip.id, "wave");
+    assert_eq!(playing.clip.length, wave.length);
+
+    let clap = built_in_emote("clap");
+    assert!(session.share_emote(&clap));
+    assert!(session.share_emote_stop());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        session.advance_remote_emotes(Instant::now());
+        if session.remote_emote(8).is_none_or(|p| p.stopping()) {
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "the other player's emote never stopped"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(session);
+    let (id, clip) = server.join().unwrap()?;
+    assert_eq!(id, "clap");
+    assert_eq!(clip, &*clap.source);
+    Ok(())
+}
+
+/// A server that does not know the token closes the stream: no channel, and nothing is sent.
+#[test]
+fn hydra_channel_refused_token_stays_closed() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = i32::from(listener.local_addr()?.port());
+    let channel = crate::hydra::HydraChannel::default();
+    channel.establish("127.0.0.1", port, 1, "stale")?;
+    let (socket, _) = listener.accept()?;
+    let mux = tcpmodem::Multiplexer::new(socket)?;
+    let stream = mux
+        .accept_stream_timeout(Duration::from_secs(5))?
+        .context("no stream")?;
+    let mut hello = Vec::new();
+    stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let frame = crate::hydra::channel::read_frame(&mut &stream, 1024)?.context("no HELLO")?;
+    hello.extend(frame.payload);
+    stream.close();
+    mux.close();
+    thread::sleep(Duration::from_millis(300));
+    assert!(!channel.is_open());
+    assert!(!channel.send(crate::hydra::channel::emote_stop()));
+    assert!(channel.take_events().is_empty());
+    assert_eq!(&hello[2..], b"stale");
+    channel.close();
+    Ok(())
+}
+
+#[test]
+fn remote_emotes_pose_only_other_players() -> Result<()> {
+    let (mut session, _packets, _sent, _peer) = packet_session()?;
+    let now = Instant::now();
+    session.entities.own_id = Some(7);
+    spawn_player(&mut session, 7, "Me", now)?;
+    spawn_player(&mut session, 8, "Other", now)?;
+    session.entities.apply(
+        crate::entities::Update::Spawn {
+            id: 12,
+            kind: crate::entities::Kind::Object { kind: 1 },
+            position: glam::DVec3::ZERO,
+            yaw: 0.,
+            pitch: 0.,
+            metadata: Default::default(),
+        },
+        now,
+    )?;
+    let wave = built_in_emote("wave");
+    for entity in [7, 8, 12] {
+        session.remote_emote_started(entity, Duration::ZERO, "wave", &wave.source, now);
+    }
+    session.remote_emote_started(9, Duration::ZERO, "broken", "{not json", now);
+    session.advance_remote_emotes(now);
+    assert!(
+        session.remote_emote(7).is_none(),
+        "our own emote is ours to play"
+    );
+    assert!(
+        session.remote_emote(9).is_none(),
+        "an unreadable clip is skipped"
+    );
+    assert_eq!(
+        session.entities.tracked[&8]
+            .emote
+            .as_ref()
+            .map(|p| p.clip.id.as_str()),
+        Some("wave")
+    );
+    assert!(
+        session
+            .entities
+            .tracked
+            .get(&7)
+            .is_none_or(|own| own.emote.is_none())
+    );
+    assert!(
+        session.entities.tracked[&12].emote.is_none(),
+        "only players emote"
+    );
+    Ok(())
+}
+
+#[test]
+fn remote_emotes_bring_their_models() -> Result<()> {
+    let (mut session, _packets, _sent, _peer) = packet_session()?;
+    let now = Instant::now();
+    session.entities.own_id = Some(7);
+    spawn_player(&mut session, 8, "Other", now)?;
+    // What the other client sends is the clip with its model inside it, well within what the
+    // channel carries.
+    let tip_hat = built_in_emote("tip_hat");
+    assert!(tip_hat.source.len() <= crate::hydra::channel::MAX_CLIP);
+    let frame = crate::hydra::channel::emote_play(&tip_hat.id, &tip_hat.source)?;
+    assert!(frame.len() <= crate::hydra::channel::MAX_FRAME + 4);
+    session.remote_emote_started(
+        8,
+        Duration::from_millis(900),
+        "tip_hat",
+        &tip_hat.source,
+        now,
+    );
+    session.advance_remote_emotes(now);
+    let playing = session.entities.tracked[&8].emote.as_ref().expect("posed");
+    let [hat] = &playing.clip.models[..] else {
+        panic!("{:?}", playing.clip.models);
+    };
+    assert_eq!(hat.socket, crate::emote::Socket::Head);
+    assert_eq!(
+        hat.model.geometry_json(),
+        tip_hat.models[0].model.geometry_json()
+    );
+    // The other player is drawn with the hat on, from the model's own texture layer.
+    let mesh = crate::entity_mesh::build(&session.entities, now, 0.);
+    let model_layer =
+        |v: &&crate::mesh::Vertex| v.mode == 15. && v.tile >= crate::emote::model::layers::FIRST;
+    assert_eq!(mesh.vertices.iter().filter(model_layer).count(), 3 * 6 * 4);
+    // A clip that names a file on this computer instead of bringing its model is refused:
+    // another player has no say over what this client reads.
+    let reaching = r#"{"format": 1, "length": 5,
+        "models": {"hat": {"file": "tophat"}},
+        "bones": {"head": {"rot": [{"t": 0, "v": [1, 0, 0]}]}}}"#;
+    spawn_player(&mut session, 9, "Third", now)?;
+    session.remote_emote_started(9, Duration::ZERO, "reach", reaching, now);
+    assert!(session.remote_emote(9).is_none());
+    Ok(())
+}
+
+#[test]
+fn remote_emotes_outlast_their_entity_and_end() -> Result<()> {
+    let (mut session, _packets, _sent, _peer) = packet_session()?;
+    let now = Instant::now();
+    session.entities.own_id = Some(7);
+    let sit = built_in_emote("sit");
+    assert!(sit.looping);
+    // Arrives before the player is in view, a second into the emote.
+    session.remote_emote_started(8, Duration::from_secs(1), "sit", &sit.source, now);
+    session.advance_remote_emotes(now);
+    assert!(session.remote_emote(8).is_some());
+    spawn_player(&mut session, 8, "Sitter", now)?;
+    session.advance_remote_emotes(now);
+    assert!(session.entities.tracked[&8].emote.is_some());
+    // The entity is sent again (a respawn): the emote carries on.
+    spawn_player(&mut session, 8, "Sitter", now)?;
+    session.advance_remote_emotes(now);
+    assert!(session.entities.tracked[&8].emote.is_some());
+
+    session.remote_emote_stopped(8, now);
+    assert!(session.remote_emote(8).unwrap().stopping());
+    let faded = now + Duration::from_secs_f32(sit.fade_out / 20. + 0.05);
+    session.advance_remote_emotes(faded);
+    assert!(session.remote_emote(8).is_none());
+    assert!(session.entities.tracked[&8].emote.is_none());
+
+    // A one-shot clip that ended before it reached us never shows.
+    let wave = built_in_emote("wave");
+    session.remote_emote_started(8, Duration::from_secs(10), "wave", &wave.source, now);
+    session.advance_remote_emotes(now);
+    assert!(session.entities.tracked[&8].emote.is_none());
+    // A stop for someone not emoting is harmless.
+    session.remote_emote_stopped(99, now);
+    Ok(())
+}
+
+/// The whole pipeline against a real server: Poseidon with the HydraProtocol plugin. Each Oxide
+/// session logs in with the Hydra marker, opens the channel the server offers, and sees the
+/// others' emotes on their player entities, including one already playing when it joined.
+#[test]
+#[ignore = "requires a Poseidon server running HydraProtocol in offline mode; OXIDE_HYDRA_SERVER selects its address"]
+fn live_hydra_server_relays_emotes_between_clients() -> Result<()> {
+    let address = std::env::var("OXIDE_HYDRA_SERVER").unwrap_or_else(|_| "127.0.0.1:25591".into());
+    let deadline = || Instant::now() + Duration::from_secs(20);
+    // The entity the session tracks for another player, by name.
+    fn player_id(session: &Session, name: &str) -> Option<i32> {
+        session.entities.tracked.iter().find_map(|(id, entity)| {
+            matches!(&entity.kind, crate::entities::Kind::Player(n) if n == name).then_some(*id)
+        })
+    }
+    fn pump(sessions: &mut [&mut Session]) -> Result<()> {
+        for session in sessions.iter_mut() {
+            session.poll()?;
+            session.advance_remote_emotes(Instant::now());
+            if let Some(reason) = &session.disconnected {
+                bail!("disconnected: {reason}");
+            }
+        }
+        thread::sleep(Duration::from_millis(20));
+        Ok(())
+    }
+    fn emote_on(session: &Session, name: &str) -> Option<crate::emote::Playing> {
+        session.entities.tracked[&player_id(session, name)?]
+            .emote
+            .clone()
+    }
+
+    let mut alice = Session::join(&address, "Hydra_Alice")?;
+    let mut bob = Session::join(&address, "Hydra_Bob")?;
+    let until = deadline();
+    while !(alice.hydra_open()
+        && bob.hydra_open()
+        && player_id(&alice, "Hydra_Bob").is_some()
+        && player_id(&bob, "Hydra_Alice").is_some())
+    {
+        ensure!(
+            Instant::now() < until,
+            "channels open: {} {}; see each other: {} {}",
+            alice.hydra_open(),
+            bob.hydra_open(),
+            player_id(&alice, "Hydra_Bob").is_some(),
+            player_id(&bob, "Hydra_Alice").is_some()
+        );
+        pump(&mut [&mut alice, &mut bob])?;
+    }
+
+    // Alice waves; Bob sees it on Alice's entity, then sees it fade when she stops.
+    let wave = built_in_emote("wave");
+    ensure!(alice.share_emote(&wave), "Alice's emote was not sent");
+    let until = deadline();
+    while emote_on(&bob, "Hydra_Alice").is_none() {
+        ensure!(Instant::now() < until, "Bob never saw Alice wave");
+        pump(&mut [&mut alice, &mut bob])?;
+    }
+    assert_eq!(emote_on(&bob, "Hydra_Alice").unwrap().clip.id, "wave");
+    assert!(
+        emote_on(&alice, "Hydra_Bob").is_none(),
+        "Bob did not emote; Alice's own emote is not echoed onto anyone"
+    );
+    alice.share_emote_stop();
+    let until = deadline();
+    while emote_on(&bob, "Hydra_Alice").is_some_and(|p| !p.stopping()) {
+        ensure!(Instant::now() < until, "Alice's stop never reached Bob");
+        pump(&mut [&mut alice, &mut bob])?;
+    }
+
+    // Bob sits (a looping clip); Carol joins later and still sees him sitting.
+    let sit = built_in_emote("sit");
+    thread::sleep(Duration::from_millis(300)); // the server's per-player rate limit
+    ensure!(bob.share_emote(&sit), "Bob's emote was not sent");
+    let until = deadline();
+    while emote_on(&alice, "Hydra_Bob").is_none() {
+        ensure!(Instant::now() < until, "Alice never saw Bob sit");
+        pump(&mut [&mut alice, &mut bob])?;
+    }
+    let mut carol = Session::join(&address, "Hydra_Carol")?;
+    let until = deadline();
+    while emote_on(&carol, "Hydra_Bob").is_none() {
+        ensure!(
+            Instant::now() < until,
+            "Carol never saw Bob's emote (channel open: {})",
+            carol.hydra_open()
+        );
+        pump(&mut [&mut alice, &mut bob, &mut carol])?;
+    }
+    assert_eq!(emote_on(&carol, "Hydra_Bob").unwrap().clip.id, "sit");
+
+    // Bob leaving ends his emote for everyone (entity ids are the same on every client).
+    let bob_id = player_id(&carol, "Hydra_Bob").context("Carol cannot see Bob")?;
+    drop(bob);
+    let until = deadline();
+    while carol.remote_emote(bob_id).is_some_and(|p| !p.stopping()) {
+        ensure!(
+            Instant::now() < until,
+            "Bob's emote outlived his connection"
+        );
+        pump(&mut [&mut alice, &mut carol])?;
+    }
     Ok(())
 }

@@ -181,7 +181,8 @@ fn break_and_hit_fragments_match_beta() {
     assert_eq!(fx.particles.len(), 64);
     for (i, p) in fx.particles.iter().enumerate() {
         assert_eq!(p.kind, Kind::Debris);
-        assert_eq!(p.sprite, 3);
+        // GrassBlockRenderFix: grass breaks into dirt, not grass-side, fragments.
+        assert_eq!(p.sprite, 2);
         assert_eq!(p.tint, [0.6; 3]);
         let expected = pos.as_dvec3()
             + DVec3::new(
@@ -210,6 +211,7 @@ fn break_and_hit_fragments_match_beta() {
     let p = &fx.particles[0];
     assert!((p.position.x - (9. + f64::from(0.1_f32))).abs() < 1e-12);
     assert!(p.scale >= 0.3 && p.scale <= 0.6);
+    assert_eq!(p.sprite, 2);
     let mesh = fx.build(&terrain, DVec3::new(8., 4., 0.), Vec3::Z);
     assert_eq!(mesh.vertices.len(), 4);
     assert!(mesh.vertices.iter().all(|v| v.mode == 19.));

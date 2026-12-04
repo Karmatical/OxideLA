@@ -231,12 +231,16 @@ fn packs_overlay_and_restore_default() -> Result<()> {
         selected.skins[Skin::Cow as usize],
         base.skins[Skin::Cow as usize]
     );
-    let mut default_instruments = crate::item_animation::Instruments::new(&base.ui);
+    // The compass and clock are drawn over the pack's own sprites, at its item resolution.
     let mut pack_instruments = crate::item_animation::Instruments::new(&selected.ui);
-    assert_eq!(
-        default_instruments.advance(0.05, glam::DVec3::ZERO, 0., glam::IVec3::ZERO, 6000, 0),
-        pack_instruments.advance(0.05, glam::DVec3::ZERO, 0., glam::IVec3::ZERO, 6000, 0)
-    );
+    assert_eq!(pack_instruments.tile_size(), 32);
+    let frames = pack_instruments
+        .advance(0.05, glam::DVec3::ZERO, 0., glam::IVec3::ZERO, 6000, 0)
+        .unwrap();
+    for (_, pixels) in &frames {
+        assert_eq!(pixels.len(), 32 * 32 * 4);
+        assert!(pixels.chunks(4).any(|p| p == [0, 0, 255, 255]));
+    }
     synthetic_zip(&path, &[])?;
     let empty = base.clone().with_pack(&path)?;
     assert_eq!(empty.pixels, base.pixels);

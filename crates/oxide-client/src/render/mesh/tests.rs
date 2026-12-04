@@ -428,3 +428,23 @@ fn water_shows_no_face_against_ice() {
         .count();
     assert_eq!(water, 5 * 4);
 }
+#[test]
+fn grass_items_follow_grass_block_render_fix() {
+    use super::*;
+    // ColorizerGrass.getGrassColor(0.96, 0.44) samples grasscolor.png at (10, 147).
+    let mut grass = image::RgbaImage::new(256, 256);
+    grass.put_pixel(10, 147, image::Rgba([1, 2, 3, 255]));
+    let colors = crate::biome::ColorMaps {
+        grass: Some(grass),
+        foliage: None,
+    };
+    assert_eq!(item_grass_color(&colors), 0x010203);
+    // Until an atlas sets one, items use Beta's own grasscolor.png value.
+    let tint = crate::biome::rgb(0x8bc049);
+    assert_eq!(material(block::GRASS, 0, &FACES[2]), (0, tint, 0.));
+    assert_eq!(material(block::GRASS, 0, &FACES[3]), (2, [1.; 3], 0.));
+    assert_eq!(material(block::GRASS, 0, &FACES[0]), (3, tint, 1.));
+    // Digging particles read side 0: dirt. The side tile is unchanged.
+    let textures = crate::registry::block(block::GRASS).unwrap().textures;
+    assert!(textures.iter().all(|t| *t == [2, 0, 3, 3, 3, 3]));
+}

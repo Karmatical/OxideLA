@@ -3,15 +3,18 @@
 
 use super::*;
 
+fn slider_position(x: f32, rect: [f32; 4]) -> f32 {
+    ((x - rect[0] - 4.) / (rect[2] - 8.)).clamp(0., 1.)
+}
+
 impl Gui {
-    pub fn click_chat_link(&mut self, cursor: [f32; 2], size: (u32, u32)) -> bool {
+    pub fn click_chat_link(&mut self, cursor: [f32; 2], size: (u32, u32)) -> Option<ChatLink> {
         if !matches!(self.screen, Screen::Chat | Screen::Sleep)
             || self.pending_link.is_some()
-            || !self.options.chat_links
             || !self.options.chat_visible
             || self.options.chat_opacity == 0
         {
-            return false;
+            return None;
         }
         let p = cursor.map(|v| v / gui_size(size).0);
         let found = self
@@ -20,12 +23,12 @@ impl Gui {
             .iter()
             .find(|(rect, _)| inside(p, *rect))
             .map(|(_, url)| url.clone());
-        if let Some(url) = found {
-            self.pending_link = Some(url);
-            true
-        } else {
-            false
+        let url = found?;
+        if url == SCREENSHOT_LINK {
+            return Some(ChatLink::Screenshots);
         }
+        self.pending_link = Some(url);
+        Some(ChatLink::Web)
     }
     pub fn scroll_chat(&mut self, lines: i32) {
         let max = self.chat_max_scroll.get();
@@ -143,6 +146,8 @@ impl Gui {
             24
         } else if self.screen == Screen::LogoText {
             20
+        } else if self.screen == Screen::PetName {
+            crate::pet::NAME_LENGTH
         } else if self.screen == Screen::LoginSettings {
             93
         } else if matches!(self.screen, Screen::Chat | Screen::Sleep) {
@@ -223,6 +228,7 @@ impl Gui {
                 | Screen::Sleep
                 | Screen::LoginSettings
                 | Screen::LogoText
+                | Screen::PetName
                 | Screen::AddWaypoint
         ) {
             &mut self.input
@@ -257,16 +263,39 @@ impl Gui {
         self.edit_cursor = self.input.len();
         self.selection = None;
     }
+    /// Ends the drag and reports whether this slider saves on release.
     pub fn release_slider(&mut self) -> bool {
-        self.active_slider.take().is_some()
+        self.active_slider
+            .take()
+            .is_some_and(|(setting, _)| setting != Setting::Sensitivity)
+    }
+    pub fn cancel_sensitivity_drag(&mut self) {
+        if matches!(self.active_slider, Some((Setting::Sensitivity, _))) {
+            self.active_slider = None;
+        }
+    }
+    pub fn sample_sensitivity_drag(&mut self, cursor: [f32; 2], size: (u32, u32)) {
+        // GuiSlider.mouseDragged: sample the current pointer as the button is drawn.
+        if let Some((Setting::Sensitivity, rect)) = self.active_slider {
+            if self.screen != Screen::Options {
+                self.active_slider = None;
+                return;
+            }
+            let x = sensitivity_pointer(cursor, size, gui_size(size).1)[0];
+            self.options
+                .set_slider(Setting::Sensitivity, slider_position(x, rect));
+        }
     }
     pub fn drag_slider(&mut self, cursor: [f32; 2], size: (u32, u32)) -> bool {
         let Some((setting, rect)) = self.active_slider else {
             return false;
         };
+        if setting == Setting::Sensitivity {
+            return false;
+        }
         let scale = gui_size(size).0;
         self.options
-            .set_slider(setting, (cursor[0] / scale - rect[0] - 4.) / (rect[2] - 8.));
+            .set_slider(setting, slider_position(cursor[0] / scale, rect));
         true
     }
     /// The middle of each button that can be pressed, for a controller's d-pad.
@@ -340,15 +369,25 @@ impl Gui {
         if self.screen == Screen::DirectConnect {
             self.focus(false);
         }
-        let button = buttons(self, w, h)
-            .into_iter()
-            .find(|b| b.enabled && inside(p, b.rect))?;
+        let (button, mouse) = buttons(self, w, h).into_iter().find_map(|button| {
+            let mouse = if button.action == Action::Change(Setting::Sensitivity) {
+                sensitivity_pointer(cursor, size, (w, h))
+            } else {
+                p
+            };
+            (button.enabled && inside(mouse, button.rect)).then_some((button, mouse))
+        })?;
         if let Action::Change(setting) = button.action
             && self.options.slider(setting).is_some()
         {
             self.active_slider = Some((setting, button.rect));
-            let value = ((p[0] - button.rect[0] - 4.) / (button.rect[2] - 8.)).clamp(0., 1.);
-            return Some(Action::SetSlider(setting, (value * 10000.).round() as u16));
+            let value = slider_position(mouse[0], button.rect);
+            let value = if setting == Setting::Sensitivity {
+                value
+            } else {
+                (value * 10000.).round() / 10000.
+            };
+            return Some(Action::SetSlider(setting, value));
         }
         if let Action::ServerDetails(i) = button.action {
             let _ = self.server_action(button.action);

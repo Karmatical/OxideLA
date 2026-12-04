@@ -94,6 +94,15 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
                 Action::CancelLogoText,
             );
         }
+        Screen::PetName => {
+            add([x, h - 52., 98., 20.], "Save", true, Action::SavePetName);
+            add(
+                [x + 102., h - 52., 98., 20.],
+                "Cancel",
+                true,
+                Action::CancelPetName,
+            );
+        }
         Screen::Controls => controls_buttons(gui, &mut add, w, h),
         Screen::ItemsOptions => item_options_buttons(gui, &mut add, w, h),
         Screen::ItemsControls => item_controls_buttons(gui, &mut add, w, h),
@@ -449,17 +458,24 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         }
         let index = match screen {
             Screen::VideoSettings if i >= 3 => i + 1,
-            // Oxide Settings: Logo beside its editor, the mod menus, then
-            // F3 Watermark beside Credits.
+            // Oxide Settings: Logo beside its editor, the mod menus, F3 Watermark
+            // beside Credits, then the pet beside its age.
             Screen::OxideSettings if i == 1 => 4,
+            Screen::OxideSettings if i >= 2 => i + 4,
             _ => i,
         };
         let label = gui.options.label(*setting);
         let column = index % 2;
         let row = (index / 2) as f32;
+        let (center, top) = if *setting == Setting::Sensitivity {
+            // GuiOptions.initGui: integer division for the slider's origin.
+            ((w / 2.).floor(), top.floor())
+        } else {
+            (w / 2., top)
+        };
         add(
             [
-                w / 2. - 155. + column as f32 * 160.,
+                center - 155. + column as f32 * 160.,
                 top + row * 24.,
                 150.,
                 20.,
@@ -567,6 +583,12 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             "Credits...",
             true,
             Action::Credits,
+        );
+        add(
+            [w / 2. - 155., h / 6. + 96., 150., 20.],
+            "Pet Name...",
+            true,
+            Action::EditPetName,
         );
     }
     add(

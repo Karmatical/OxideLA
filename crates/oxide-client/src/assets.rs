@@ -61,7 +61,6 @@ pub struct UiAssets {
     pub cloud_size: [u32; 2],
     pub layers: Vec<RgbaImage>,
     pub glyph_widths: [u8; 256],
-    pub instrument_source: Option<Box<[RgbaImage; 2]>>,
 }
 
 impl Default for UiAssets {
@@ -189,7 +188,6 @@ impl Default for UiAssets {
             item_size: [256; 2],
             cloud_size: [256; 2],
             glyph_widths,
-            instrument_source: None,
         }
     }
 }
@@ -680,13 +678,6 @@ impl Atlas {
     }
     pub fn with_pack(mut self, path: &Path) -> Result<Self> {
         // TexturePackCustom.getResourceAsStream: exact ZIP entries, then classpath resources.
-        // TextureCompassFX / TextureWatchFX load their original sprites directly from the classpath.
-        if self.ui.instrument_source.is_none() {
-            self.ui.instrument_source = Some(Box::new([
-                self.ui.layers[2].clone(),
-                self.ui.layers[13].clone(),
-            ]));
-        }
         let mut archive = match zip::ZipArchive::new(File::open(path)?) {
             Ok(archive) => archive,
             Err(_) => return Ok(self),
@@ -1013,12 +1004,7 @@ impl TexturePack {
             path: None,
             name: "Default".into(),
             description: ["The default look of Minecraft".into(), String::new()],
-            thumbnail: image::imageops::resize(
-                &atlas.pack_icons[0],
-                32,
-                32,
-                image::imageops::FilterType::Nearest,
-            ),
+            thumbnail: thumbnail(&atlas.pack_icons[0]),
             stamp: None,
         }
     }
@@ -1075,14 +1061,22 @@ impl TexturePack {
                 pack.thumbnail = image;
             }
         }
-        pack.thumbnail = image::imageops::resize(
-            &pack.thumbnail,
-            32,
-            32,
-            image::imageops::FilterType::Nearest,
-        );
+        pack.thumbnail = thumbnail(&pack.thumbnail);
         pack
     }
+}
+
+/// Largest thumbnail side kept in memory; enough for a 32-pixel slot at GUI scale 16.
+const MAX_THUMBNAIL: u32 = 512;
+
+/// A pack icon kept at its own resolution so the slot can draw it at full detail, squared
+/// up (Beta stretches pack.png over the 32x32 slot) and capped so a huge image stays cheap.
+fn thumbnail(image: &RgbaImage) -> RgbaImage {
+    let side = image.width().max(image.height()).clamp(32, MAX_THUMBNAIL);
+    if image.dimensions() == (side, side) {
+        return image.clone();
+    }
+    image::imageops::resize(image, side, side, image::imageops::FilterType::Nearest)
 }
 
 pub fn texture_pack_folder() -> PathBuf {

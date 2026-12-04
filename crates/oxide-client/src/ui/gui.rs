@@ -2,6 +2,7 @@
 use crate::{
     hud::{Builder, fit, gui_size},
     mesh::Mesh,
+    settings::Setting,
 };
 use std::collections::VecDeque;
 use web_time::Instant;
@@ -35,6 +36,7 @@ pub enum Screen {
     Waypoints,
     AddWaypoint,
     LogoText,
+    PetName,
     LoginSettings,
     SaveLogin,
     Performance,
@@ -60,6 +62,9 @@ pub enum Screen {
     ItemsOptions,
     ItemsControls,
     ItemsTabs,
+    /// Oxide's emote editor, over the world: it draws and takes input itself
+    /// (`emote_editor`), so this screen has no buttons of its own.
+    EmoteEditor,
 }
 impl Screen {
     fn is_shaders(self) -> bool {
@@ -97,11 +102,24 @@ impl Screen {
                 | Self::RenameWorld
                 | Self::LoginSettings
                 | Self::LogoText
+                | Self::PetName
                 | Self::AddWaypoint
         )
     }
 }
+/// ScreenShotHelper's chat line, ahead of the file name.
+pub const SCREENSHOT_SAVED: &str = "Saved screenshot as ";
+/// What a screenshot's file name links to in `chat_link_hits`; never a web address.
+const SCREENSHOT_LINK: &str = "screenshots:";
+/// What a click in chat landed on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatLink {
+    /// A website, now waiting in `pending_link`.
+    Web,
+    /// A saved screenshot's name: the screenshots folder.
+    Screenshots,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     OpenChatLink,
     CancelChatLink,
@@ -160,6 +178,9 @@ pub enum Action {
     EditLogoText,
     SaveLogoText,
     CancelLogoText,
+    EditPetName,
+    SavePetName,
+    CancelPetName,
     SettingsDone,
     ClearAppearanceCache,
     LoginSettings(usize),
@@ -172,7 +193,7 @@ pub enum Action {
     ToggleSmoothLighting,
     Change(crate::settings::Setting),
     PreviousPlayerMarker(crate::settings::Setting),
-    SetSlider(crate::settings::Setting, u16),
+    SetSlider(Setting, f32),
     Performance,
     Controls,
     Rebind(usize),
@@ -222,6 +243,9 @@ pub struct Gui {
     #[cfg(debug_assertions)]
     pub debug_shaders: crate::debug_shaders::Menu,
     pub pending_link: Option<String>,
+    /// File names of the screenshots chat has announced: only these lines link to the folder,
+    /// so a server's look-alike message stays plain text.
+    pub screenshots: Vec<String>,
     chat_link_hits: std::cell::RefCell<Vec<([f32; 4], String)>>,
     chat_max_scroll: std::cell::Cell<usize>,
     splash: String,
@@ -295,7 +319,7 @@ pub struct Gui {
     pub login_return: Screen,
     pub appearance_cache_busy: bool,
     pub appearance_cache_notice: String,
-    active_slider: Option<(crate::settings::Setting, [f32; 4])>,
+    active_slider: Option<(Setting, [f32; 4])>,
     history: Vec<String>,
     history_index: usize,
     edit_cursor: usize,
@@ -328,7 +352,8 @@ impl Gui {
             | Screen::Statistics
             | Screen::Achievements
             | Screen::Death
-            | Screen::Respawning => true,
+            | Screen::Respawning
+            | Screen::EmoteEditor => true,
             screen if screen.minimap_settings().is_some() => {
                 self.minimap_parent == Screen::Game || self.options_parent != Screen::Main
             }
@@ -346,6 +371,7 @@ impl Gui {
             | Screen::OxideSettings
             | Screen::Credits
             | Screen::LogoText
+            | Screen::PetName
             | Screen::Performance
             | Screen::Controls => self.options_parent != Screen::Main,
             _ => false,
@@ -385,6 +411,20 @@ impl Gui {
         self.input = self.options.classic_logo_text.clone();
         self.focus(false);
     }
+    /// Opens the pet's name for typing, as it was typed: its color codes too.
+    pub fn edit_pet_name(&mut self) {
+        self.screen = Screen::PetName;
+        self.input = self.options.pet_name.clone();
+        self.focus(false);
+    }
+    pub fn finish_pet_name(&mut self, save: bool) {
+        if save {
+            self.options.pet_name = crate::pet::clean_name(&self.input);
+        }
+        self.input.clear();
+        self.screen = Screen::OxideSettings;
+        self.focus(false);
+    }
     pub fn finish_logo_text(&mut self, save: bool) {
         if save {
             self.options.classic_logo_text = crate::settings::logo_text(&self.input);
@@ -398,6 +438,7 @@ impl Gui {
             #[cfg(debug_assertions)]
             debug_shaders: Default::default(),
             pending_link: None,
+            screenshots: Vec::new(),
             chat_link_hits: Default::default(),
             chat_max_scroll: Default::default(),
             splash: menu_splash(),
@@ -518,7 +559,13 @@ fn draw_button(
         4.,
     );
     if let Some(value) = slider {
-        let knob = x + value * (bw - 8.);
+        let offset = value * (bw - 8.);
+        // GuiSlider.mouseDragged: truncate the thumb's offset to a GUI pixel.
+        let knob = x + if button.action == Action::Change(Setting::Sensitivity) {
+            offset.trunc()
+        } else {
+            offset
+        };
         b.sprite([knob, y, 4., bh], [0., 66., 4., 20.], 4.);
         b.sprite([knob + 4., y, 4., bh], [196., 66., 4., 20.], 4.);
     }
@@ -1003,6 +1050,19 @@ fn featured_star(b: &mut Builder<'_>, x: f32, y: f32) {
 fn inside(p: [f32; 2], r: [f32; 4]) -> bool {
     p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3]
 }
+
+fn sensitivity_pointer(cursor: [f32; 2], size: (u32, u32), (w, h): (f32, f32)) -> [f32; 2] {
+    // GuiScreen.handleMouseInput: scale integer window pixels using the rounded-up GUI size.
+    let width = i64::from(size.0.max(1));
+    let height = i64::from(size.1.max(1));
+    let [x, y] = cursor.map(|v| i64::from(v as i32));
+    let y_from_bottom = height - 1 - y;
+    [
+        (x * w as i64 / width) as f32,
+        (h as i64 - 1 - y_from_bottom * h as i64 / height) as f32,
+    ]
+}
+
 struct Button {
     rect: [f32; 4],
     label: String,
@@ -1060,7 +1120,7 @@ fn minimap_panel(
     ]
 }
 // GuiControls.initGui and GameSettings.keyBindings; custom keys follow vanilla.
-const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start] = [
+const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start + 1] = [
     0,
     2,
     1,
@@ -1074,6 +1134,7 @@ const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start] = [
     10,
     11,
     crate::settings::ZOOM_BINDING,
+    crate::settings::EMOTE_BINDING,
 ];
 fn control_rect(row: usize, w: f32, h: f32) -> [f32; 4] {
     [
