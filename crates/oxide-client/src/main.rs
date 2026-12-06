@@ -14,6 +14,28 @@ mod ui;
 mod visuals;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(target_os = "android")]
+use winit::platform::android::activity::AndroidApp;
+// Weak symbols for Android < 5.0 (API < 21), where bionic lacks dl_iterate_phdr.
+// Rust's std backtrace references it; providing a weak no-op keeps the library
+// linkable and loadable on those older releases (backtraces simply won't resolve).
+// Use #[no_mangle] + extern "C" + linker weak reference approach.
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dl_iterate_phdr() {}
+#[cfg(all(target_os = "android", target_arch = "arm"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dl_iterate_phdr() {}
+// Provide a weak signal symbol for Android < 5.0
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn signal(_: i32) -> i32 { 0 }
+#[cfg(all(target_os = "android", target_arch = "arm"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn signal(_: i32) -> i32 { 0 }
+
+#[cfg(target_os = "android")]
+use winit::platform::android::EventLoopBuilderExtAndroid;
 mod world;
 mod worldgen;
 
@@ -91,7 +113,7 @@ struct Options {
     #[arg(long, value_name = "HOST:PORT")]
     server: Option<String>,
     /// Player name, supplied at launch; menus never edit it.
-    #[arg(long, default_value = "Oxide_Explorer", value_parser = parse_username)]
+    #[arg(long, default_value = "Karmatical0", value_parser = parse_username)]
     username: String,
     /// Override embedded textures with a Beta directory, JAR, ZIP, or terrain.png.
     #[arg(long)]
@@ -136,9 +158,31 @@ impl Options {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn main() -> Result<()> {
+    run()
+}
+
+#[cfg(target_os = "android")]
+fn main() {}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub fn android_main(app: AndroidApp) {
+    crate::fs::android::init(&app);
+    let _ = run(Some(app));
+}
+
+fn run(
+    #[cfg(target_os = "android")] android_app: Option<AndroidApp>,
+) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
-    let mut options = Options::parse();
+    let mut options = if cfg!(target_os = "android") {
+        Options::try_parse_from(["oxide-client"])
+            .map_err(|error| anyhow::anyhow!("{error}"))?
+    } else {
+        Options::parse()
+    };
     // The page has no command line: it supplies the player's jar and name.
     #[cfg(target_arch = "wasm32")]
     let Some(launch) = web::launch() else {
@@ -420,7 +464,12 @@ fn main() -> Result<()> {
     {
         eprintln!("Loading waypoints: {error:#}");
     }
-    let event_loop = EventLoop::<()>::with_user_event().build()?;
+    let mut event_loop_builder = EventLoop::<()>::with_user_event();
+    #[cfg(target_os = "android")]
+    if let Some(app) = android_app {
+        let _ = event_loop_builder.with_android_app(app);
+    }
+    let event_loop = event_loop_builder.build()?;
     // mod_HowManyItems: Config.init.
     let item_config = item_browser::Config::load(&item_browser::Config::path());
     let spc = commands::Spc::new(commands::Spc::folder());
@@ -497,7 +546,7 @@ fn main() -> Result<()> {
         renderer: None,
         #[cfg(target_arch = "wasm32")]
         opening_renderer: Default::default(),
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         touch: Default::default(),
         pad: Default::default(),
         keys: HashSet::new(),
@@ -632,7 +681,7 @@ struct App {
     #[cfg(target_arch = "wasm32")]
     opening_renderer: std::rc::Rc<std::cell::RefCell<Option<Result<Renderer>>>>,
     /// Touch play in the browser.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     touch: app::touch::Controls,
     pad: app::gamepad::Pad,
     keys: HashSet<KeyCode>,

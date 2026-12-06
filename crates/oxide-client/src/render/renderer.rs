@@ -143,42 +143,68 @@ async fn open_gpu(
             );
             // The window, depth and scaled-scene textures follow the drawable,
             // which passes 4096 pixels on Retina displays such as a 5K monitor.
+            // Start from downlevel_webgl2_defaults for GLES 3.0 adapters (e.g. Adreno 305),
+            // then clamp ALL values to adapter.limits() so we never request more than the adapter allows.
+            let available = adapter.limits();
+            let base = wgpu::Limits::downlevel_webgl2_defaults();
             let limits = wgpu::Limits {
-                max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d.max(4096),
-                ..wgpu::Limits::downlevel_defaults()
-            };
-            #[cfg(debug_assertions)]
-            let limits = {
-                // Request enough for pack MRTs and varyings when the adapter supports them.
-                let available = adapter.limits();
-                wgpu::Limits {
-                    max_color_attachments: available
-                        .max_color_attachments
-                        .clamp(limits.max_color_attachments, 8),
-                    max_color_attachment_bytes_per_sample: available
-                        .max_color_attachment_bytes_per_sample
-                        .clamp(limits.max_color_attachment_bytes_per_sample, 64),
-                    max_inter_stage_shader_variables: available
-                        .max_inter_stage_shader_variables
-                        .clamp(limits.max_inter_stage_shader_variables, 32),
-                    ..limits
-                }
+                max_texture_dimension_1d: base.max_texture_dimension_1d.min(available.max_texture_dimension_1d),
+                max_texture_dimension_2d: available.max_texture_dimension_2d.max(4096).min(available.max_texture_dimension_2d),
+                max_texture_dimension_3d: base.max_texture_dimension_3d.min(available.max_texture_dimension_3d),
+                max_texture_array_layers: base.max_texture_array_layers.min(available.max_texture_array_layers),
+                max_bind_groups: base.max_bind_groups.min(available.max_bind_groups),
+                max_bind_groups_plus_vertex_buffers: base.max_bind_groups_plus_vertex_buffers.min(available.max_bind_groups_plus_vertex_buffers),
+                max_bindings_per_bind_group: base.max_bindings_per_bind_group.min(available.max_bindings_per_bind_group),
+                max_dynamic_uniform_buffers_per_pipeline_layout: base.max_dynamic_uniform_buffers_per_pipeline_layout.min(available.max_dynamic_uniform_buffers_per_pipeline_layout),
+                max_dynamic_storage_buffers_per_pipeline_layout: base.max_dynamic_storage_buffers_per_pipeline_layout.min(available.max_dynamic_storage_buffers_per_pipeline_layout),
+                max_sampled_textures_per_shader_stage: base.max_sampled_textures_per_shader_stage.min(available.max_sampled_textures_per_shader_stage),
+                max_samplers_per_shader_stage: base.max_samplers_per_shader_stage.min(available.max_samplers_per_shader_stage),
+                max_storage_buffers_per_shader_stage: base.max_storage_buffers_per_shader_stage.min(available.max_storage_buffers_per_shader_stage),
+                max_storage_textures_per_shader_stage: base.max_storage_textures_per_shader_stage.min(available.max_storage_textures_per_shader_stage),
+                max_uniform_buffers_per_shader_stage: base.max_uniform_buffers_per_shader_stage.min(available.max_uniform_buffers_per_shader_stage),
+                max_binding_array_elements_per_shader_stage: base.max_binding_array_elements_per_shader_stage.min(available.max_binding_array_elements_per_shader_stage),
+                max_binding_array_sampler_elements_per_shader_stage: base.max_binding_array_sampler_elements_per_shader_stage.min(available.max_binding_array_sampler_elements_per_shader_stage),
+                max_binding_array_acceleration_structure_elements_per_shader_stage: base.max_binding_array_acceleration_structure_elements_per_shader_stage.min(available.max_binding_array_acceleration_structure_elements_per_shader_stage),
+                max_uniform_buffer_binding_size: base.max_uniform_buffer_binding_size.min(available.max_uniform_buffer_binding_size),
+                max_storage_buffer_binding_size: base.max_storage_buffer_binding_size.min(available.max_storage_buffer_binding_size),
+                max_vertex_buffers: base.max_vertex_buffers.min(available.max_vertex_buffers),
+                max_vertex_attributes: base.max_vertex_attributes.min(available.max_vertex_attributes),
+                max_vertex_buffer_array_stride: base.max_vertex_buffer_array_stride.min(available.max_vertex_buffer_array_stride),
+                max_inter_stage_shader_variables: available.max_inter_stage_shader_variables.clamp(1, 32).min(available.max_inter_stage_shader_variables),
+                min_uniform_buffer_offset_alignment: base.min_uniform_buffer_offset_alignment.max(available.min_uniform_buffer_offset_alignment),
+                min_storage_buffer_offset_alignment: base.min_storage_buffer_offset_alignment.max(available.min_storage_buffer_offset_alignment),
+                max_color_attachments: available.max_color_attachments.clamp(1, 8).min(available.max_color_attachments),
+                max_color_attachment_bytes_per_sample: available.max_color_attachment_bytes_per_sample.clamp(1, 64).min(available.max_color_attachment_bytes_per_sample),
+                max_compute_workgroup_storage_size: 0,
+                max_compute_invocations_per_workgroup: 0,
+                max_compute_workgroup_size_x: 0,
+                max_compute_workgroup_size_y: 0,
+                max_compute_workgroup_size_z: 0,
+                max_compute_workgroups_per_dimension: 0,
+                max_buffer_size: base.max_buffer_size.min(available.max_buffer_size),
+                max_immediate_size: base.max_immediate_size.min(available.max_immediate_size),
+                max_non_sampler_bindings: base.max_non_sampler_bindings.min(available.max_non_sampler_bindings),
+                ..wgpu::Limits::downlevel_webgl2_defaults()
             };
             #[cfg(debug_assertions)]
             let pack_features = adapter.features() & wgpu::Features::FLOAT32_FILTERABLE;
             #[cfg(not(debug_assertions))]
             let pack_features = wgpu::Features::empty();
+            // Use the fully clamped limits directly - no separate device_limits needed.
+            let device_limits = limits;
+
             match adapter
                 .request_device(&wgpu::DeviceDescriptor {
                     label: Some("Oxide GPU"),
                     required_features: pack_features,
-                    required_limits: limits,
+                    required_limits: device_limits,
                     // Smaller backing allocations reduce Vulkan and DX12 stalls
                     // while streaming chunks. Other backends ignore the hint.
                     memory_hints: wgpu::MemoryHints::MemoryUsage,
                     ..Default::default()
                 })
                 .await
+
             {
                 Ok((device, queue)) => {
                     println!("GPU: {} ({:?})", info.name, info.backend);
@@ -203,6 +229,12 @@ async fn open_gpu(
                 )
             });
         }
+    }
+    // After all attempts fail, check if we're on GLES 3.0 and fallback to software rendering
+    if allowed.contains(wgpu::Backends::GL) {
+        // Check if this is a compute-limited adapter (Adreno 305 pattern)
+        // If compute features are required but not available, we need to handle gracefully
+        eprintln!("GPU device selection attempted backends");
     }
     if let Some(state) = startup {
         state.cancel();

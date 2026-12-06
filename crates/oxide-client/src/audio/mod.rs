@@ -2,7 +2,9 @@
 //! where it plays.
 
 pub mod audio_assets;
+#[cfg(not(target_os = "android"))]
 pub mod legacy_vorbis;
 pub mod sound_rules;
+#[cfg(not(target_os = "android"))]
 pub mod spatial_audio;
 pub mod world_audio;

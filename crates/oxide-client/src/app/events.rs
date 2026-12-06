@@ -20,7 +20,7 @@ impl ApplicationHandler for App {
             return;
         }
         // The browser reports touches apart from the mouse; either one hides the other's controls.
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         match &event {
             WindowEvent::Touch(touch) => return self.touch_event(*touch, event_loop),
             WindowEvent::CursorMoved { .. } | WindowEvent::MouseInput { .. } => self.mouse_used(),
@@ -101,7 +101,7 @@ impl ApplicationHandler for App {
             return;
         }
         // The browser reports a touch's movement as mouse motion too; touch look has its own.
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         if self.touch.active {
             return;
         }

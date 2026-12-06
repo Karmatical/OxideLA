@@ -97,12 +97,13 @@ pub fn create(root: &Path, name: &str, seed: &str) -> Result<World> {
         name: name.chars().take(32).collect(),
         seed: seed.into(),
     };
-    crate::fs::write(
-        world.path.join("oxide-world.json"),
-        serde_json::to_vec_pretty(&serde_json::json!({"name":world.name,"seed":world.seed}))?,
+    crate::fs::safe_write(
+        &world.path.join("oxide-world.json"),
+        &serde_json::to_vec_pretty(&serde_json::json!({"name":world.name,"seed":world.seed}))?,
     )?;
     Ok(world)
 }
+
 fn validate(root: &Path, world: &World) -> Result<PathBuf> {
     ensure!(
         regular_metadata(&world.path)?.is_dir(),
@@ -122,9 +123,9 @@ fn validate(root: &Path, world: &World) -> Result<PathBuf> {
 /// ISaveFormat.func_22170_a: the world's new name, in its metadata and level.dat's LevelName.
 pub fn rename(root: &Path, world: &World, name: &str) -> Result<()> {
     let path = validate(root, world)?;
-    crate::fs::write(
-        world_metadata(&path),
-        serde_json::to_vec_pretty(&serde_json::json!({"name":name,"seed":world.seed}))?,
+    crate::fs::safe_write(
+        &world_metadata(&path),
+        &serde_json::to_vec_pretty(&serde_json::json!({"name":name,"seed":world.seed}))?,
     )?;
     let dir = level_dir(world);
     let level = if crate::fs::is_file(&dir.join("level.dat")) {
@@ -137,9 +138,10 @@ pub fn rename(root: &Path, world: &World, name: &str) -> Result<()> {
         if let Some(tag) = data.compound_mut("Data") {
             tag.set("LevelName", crate::nbt::Tag::String(name.into()));
         }
-        crate::fs::write(&level, crate::nbt::write_gzip(&data)?)?;
+        crate::fs::safe_write(&level, &crate::nbt::write_gzip(&data)?)?;
     }
     Ok(())
+
 }
 /// What GuiSelectWorld shows of a world: when it was last played, in milliseconds, and the
 /// bytes its region files take (which is what Beta's SizeOnDisk adds up).
@@ -402,14 +404,38 @@ impl LocalServer {
         } else {
             "world"
         };
-        std::fs::write(
-            dir.join("server.properties"),
+        crate::fs::safe_write(
+            &dir.join("server.properties"),
             format!(
                 "server-ip=127.0.0.1\nserver-port={port}\nonline-mode=false\nlevel-name={level_name}\nlevel-seed={seed}\nallow-flight=true\nview-distance=10\nspawn-monsters={}\nspawn-animals=true\ndifficulty={difficulty}\npvp=false\nmax-players=1\n",
                 difficulty > 0
-            ),
+            ).as_bytes(),
         )?;
-        let log = std::fs::File::create(dir.join("oxide-server.log"))?;
+        let log = match std::fs::File::create(dir.join("oxide-server.log")) {
+            Ok(f) => f,
+            Err(e) => {
+                // On Android read-only FS, try the internal data dir
+                #[cfg(target_os = "android")]
+                {
+                    if let Some(app_data) = crate::fs::android::internal_data_path() {
+                        let fallback = app_data.join("oxide-server.log");
+                        if let Some(parent) = fallback.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        std::fs::File::create(&fallback).unwrap_or_else(|_| {
+                            // Last resort: /dev/null equivalent
+                            std::fs::File::create("/dev/null").unwrap()
+                        })
+                    } else {
+                        return Err(e.into());
+                    }
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    return Err(e.into());
+                }
+            }
+        };
         let mut child = Command::new("java")
             .args(["-Xms128M", "-Xmx1024M", "-jar"])
             .arg(jar)

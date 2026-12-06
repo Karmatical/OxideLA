@@ -4,7 +4,7 @@
 use super::*;
 
 mod benchmarking;
-mod commands;
+pub mod commands;
 mod events;
 mod frame;
 mod game;
@@ -12,7 +12,7 @@ pub(crate) mod gamepad;
 mod input;
 mod items;
 mod menu;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) mod touch;
 
 impl App {

@@ -234,7 +234,7 @@ fn image_with_model(bytes: &[u8], cape: bool) -> Result<(RgbaImage, bool, bool)>
     }
     Ok((square, modern, slim))
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn get(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>> {
     let mut response = agent.get(url).call()?;
     let mut data = Vec::new();
@@ -246,7 +246,7 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>> {
     ensure!(data.len() <= 1024 * 1024, "Appearance response too large");
     Ok(data)
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn fetch(name: &str, agent: &ureq::Agent) -> Result<Download> {
     ensure!(valid_name(name), "Invalid username");
     let id: serde_json::Value = serde_json::from_slice(&get(
@@ -338,7 +338,7 @@ fn combine(
     appearance.classic = hydra.classic;
     Ok(appearance)
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn resolved(
     name: &str,
     root: &Path,
@@ -529,7 +529,7 @@ impl Appearances {
         let cache = Arc::new(CacheState::new(crate::settings::root().join("cache")));
         let stop = Arc::new(AtomicBool::new(false));
         let osm_disabled = Arc::new(AtomicBool::new(false));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         for i in 0..2 {
             let rx = rx.clone();
             let tx = tx.clone();

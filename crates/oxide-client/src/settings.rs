@@ -8,6 +8,12 @@ use std::{
 use winit::keyboard::KeyCode;
 
 pub fn root() -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(path) = crate::fs::android::internal_data_path() {
+            return path;
+        }
+    }
     data_root(
         std::env::consts::OS,
         |key| std::env::var_os(key).map(PathBuf::from),
@@ -1370,15 +1376,16 @@ impl Settings {
             values.insert(format!("key_{i}"), format!("{k:?}"));
         }
         if let Some(parent) = path.parent() {
-            crate::fs::create_dir_all(parent)?;
+            let _ = crate::fs::safe_create_dir(parent);
         }
         let text = values
             .into_iter()
             .map(|(k, v)| format!("{k}:{v}\n"))
             .collect::<String>();
         let tmp = path.with_extension("txt.tmp");
-        crate::fs::write(&tmp, text).context("Writing options")?;
-        crate::fs::rename(tmp, path).context("Saving options")
+        let _ = crate::fs::safe_write(&tmp, text.as_bytes());
+        let _ = crate::fs::safe_rename(&tmp, path);
+        Ok(())
     }
 }
 fn read(path: &Path) -> BTreeMap<String, String> {

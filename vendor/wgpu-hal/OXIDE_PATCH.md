@@ -1,7 +1,7 @@
 # wgpu-hal 30.0.1, patched for Oxide
 
-Based on crates.io `wgpu-hal` 30.0.1 with changes in `src/gles/egl.rs` and
-`src/gles/adapter.rs`.
+Based on crates.io `wgpu-hal` 30.0.1 with changes in `src/gles/egl.rs`,
+`src/gles/adapter.rs` and `src/gles/device.rs`.
 
 ## Why
 
@@ -33,6 +33,14 @@ their EGL config allows a zero swap interval. When configuring the surface,
 bind it and set the interval to 0 for immediate presentation or 1 for FIFO.
 This lets the existing game setting control EGL presentation on configurations
 that support both intervals.
+
+## Adreno 305 GLSL ES zero literals
+
+Adreno 305's GLSL ES 3.00 compiler rejects naga's `0u` literal, reporting
+`cannot convert from 'const int' to 'uint'` for zero-initialised `uint`
+variables and constructor arguments. In `create_shader`, ES shader source now
+rewrites the `0u` token to `uint(0)` before compiling. Other unsigned literals
+are accepted by the driver, and desktop GL output is unchanged.
 
 ## Removing it
 

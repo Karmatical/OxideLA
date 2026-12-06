@@ -107,6 +107,20 @@ fn inside(at: [f32; 2], [x, y, w, h]: [f32; 4]) -> bool {
 }
 
 impl App {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn canvas_pixels_per_css(&self) -> f32 {
+        crate::web::canvas_pixels_per_css()
+    }
+    #[cfg(target_os = "android")]
+    pub(crate) fn canvas_pixels_per_css(&self) -> f32 {
+        self.window
+            .as_ref()
+            .map(|w| w.scale_factor() as f32)
+            .unwrap_or(1.0)
+    }
+}
+
+impl App {
     fn touch_layout(&self) -> Layout {
         let window = self.window.as_ref().unwrap();
         let size = window.inner_size();
@@ -116,7 +130,7 @@ impl App {
             .is_some_and(|s| s.inventory.window.is_some());
         Layout::new(
             (size.width, size.height),
-            crate::web::canvas_pixels_per_css(),
+            self.canvas_pixels_per_css(),
             container,
         )
     }
@@ -146,7 +160,7 @@ impl App {
             }
         }
         // winit scales by the device pixel ratio; the game draws in the canvas's own pixels.
-        let factor = crate::web::canvas_pixels_per_css()
+        let factor = self.canvas_pixels_per_css()
             / self.window.as_ref().map_or(1., |w| w.scale_factor() as f32);
         let at = [
             touch.location.x as f32 * factor,
@@ -204,7 +218,7 @@ impl App {
     }
 
     fn touch_move(&mut self, id: u64, to: [f32; 2]) {
-        let unit = crate::web::canvas_pixels_per_css();
+        let unit = self.canvas_pixels_per_css();
         match self.touch.fingers.get_mut(&id) {
             Some(Finger::Stick { origin, at }) => {
                 *at = to;

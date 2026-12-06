@@ -23,21 +23,14 @@ struct Camera {
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    @location(1) tint: vec3<f32>,
-    @location(2) shade: f32,
-    @location(3) @interpolate(flat) mode: f32,
-    @location(4) distance: f32,
-    @location(5) @interpolate(flat) tile: u32,
-    @location(6) lit_tint: vec3<f32>,
-    @location(7) hurt_red: f32,
+    @location(0) uv_sd: vec4<f32>,
+    @location(1) tint_hurt: vec4<f32>,
+    @location(2) lit: vec4<f32>,
+    @location(3) fog: vec4<f32>,
+    @location(4) prism: vec4<f32>,
     // RenderLiving's colour multiplier: how much white is laid over.
-    @location(8) @interpolate(flat) white: f32,
-    @location(9) prism_view_position: vec3<f32>,
-    @location(10) prism_light: vec2<f32>,
-    // Camera-relative terrain position; zero for everything else. Fog uses its
-    // length per fragment, because distance is not linear across a large quad.
-    @location(11) fog_relative: vec3<f32>,
+    @location(5) @interpolate(flat) mode_white: vec2<f32>,
+    @location(6) @interpolate(flat) tile: u32,
 }
 
 // Terrain vertices store light before sky darkening, so a change in darkness
@@ -54,11 +47,20 @@ fn terrain_light(shade: f32, tile: u32) -> TerrainLight {
     let samples = (tile >> 8u) | ((code >> 2u) << 24u);
     let darkness = u32(camera.entity_offset.w);
     var index = (code & 3u) << 16u;
-    for (var i = 0u; i < 4u; i++) {
-        let sample = (samples >> (8u * i)) & 255u;
-        let sky = sample & 15u;
-        index |= max(sample >> 4u, sky - min(sky, darkness)) << (4u * i);
-    }
+    // Written out rather than looped: the Adreno 305 GLSL compiler crashes on
+    // the loop naga emits for a `for` loop, and on variable shift amounts.
+    let sample0 = samples & 255u;
+    let sky0 = sample0 & 15u;
+    index |= max(sample0 >> 4u, sky0 - min(sky0, darkness));
+    let sample1 = (samples >> 8u) & 255u;
+    let sky1 = sample1 & 15u;
+    index |= max(sample1 >> 4u, sky1 - min(sky1, darkness)) << 4u;
+    let sample2 = (samples >> 16u) & 255u;
+    let sky2 = sample2 & 15u;
+    index |= max(sample2 >> 4u, sky2 - min(sky2, darkness)) << 8u;
+    let sample3 = (samples >> 24u) & 255u;
+    let sky3 = sample3 & 15u;
+    index |= max(sample3 >> 4u, sky3 - min(sky3, darkness)) << 12u;
     let lit = textureLoad(light_table, vec2<i32>(i32(index & 511u), i32(index >> 9u)), 0).r;
     return TerrainLight(lit, tile & 255u);
 }
@@ -123,7 +125,7 @@ fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, tint: vec3<f32>,
     var out: VertexOut;
     let white=floor(packed_mode/1024.0);
     let mode=packed_mode-white*1024.0;
-    out.white=white/255.0;
+    out.mode_white = vec2(mode, white/255.0);
     let relative = terrain_relative(position, position_low);
     out.position = camera.relative_view_projection*vec4(relative,1.0);
     if mode>9.5 && mode<10.5 {
@@ -138,18 +140,14 @@ fn terrain_vertex(position: vec3<f32>, uv: vec2<f32>, tint: vec3<f32>,
         let side=normalize(vec2(-along.y,along.x)+vec2(1e-6,0.0));
         out.position+=vec4(side*uv.x/half*out.position.w,0.0,0.0);
     }
-    out.uv = uv;
-    out.tint = tint;
-    out.shade = shade;
-    out.mode = mode;
-    out.distance = length(relative);
-    out.fog_relative = relative;
+    out.uv_sd = vec4(uv, shade, length(relative));
+    out.fog = vec4(relative, 0.0);
     out.tile = tile;
     // Tessellator stores vertex colours in unsigned bytes before interpolation.
-    out.lit_tint = floor(clamp(tint*shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
-    if (mode-select(0.0,64.0,mode>=64.0))<3.5 || (mode>10.5 && mode<11.5) {out.shade=floor(shade*255.0)/255.0;}
-    out.hurt_red=select(-1.0,clamp(tint.r*shade,0.0,1.0),mode>=64.0);
-    out.mode=mode-select(0.0,64.0,mode>=64.0);
+    out.lit = vec4(floor(clamp(tint*shade,vec3(0.0),vec3(1.0))*255.0)/255.0, 0.0);
+    if (mode-select(0.0,64.0,mode>=64.0))<3.5 || (mode>10.5 && mode<11.5) {out.uv_sd = vec4(out.uv_sd.xy, floor(shade*255.0)/255.0, out.uv_sd.w);}
+    out.tint_hurt = vec4(tint, select(-1.0,clamp(tint.r*shade,0.0,1.0),mode>=64.0));
+    out.mode_white = vec2(mode-select(0.0,64.0,mode>=64.0), white/255.0);
     return out;
 }
 
@@ -165,14 +163,14 @@ fn entity_vertex(relative: vec3<f32>, uv: vec2<f32>, tint: vec3<f32>,
     var out: VertexOut;
     let white=floor(packed_mode/1024.0);
     let mode=packed_mode-white*1024.0;
-    out.white=white/255.0;
+    out.mode_white = vec2(mode, white/255.0);
     out.position=camera.relative_view_projection*vec4(relative,1.0);
-    out.uv=uv; out.tint=tint; out.shade=shade; out.mode=mode; out.tile=tile;
-    out.distance=length(relative);
-    out.lit_tint=floor(clamp(tint*shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
-    if (mode-select(0.0,64.0,mode>=64.0))<3.5 || (mode>10.5 && mode<11.5) {out.shade=floor(shade*255.0)/255.0;}
-    out.hurt_red=select(-1.0,clamp(tint.r*shade,0.0,1.0),mode>=64.0);
-    out.mode=mode-select(0.0,64.0,mode>=64.0);
+    out.uv_sd = vec4(uv, shade, length(relative));
+    out.tile = tile;
+    out.lit = vec4(floor(clamp(tint*shade,vec3(0.0),vec3(1.0))*255.0)/255.0, 0.0);
+    if (mode-select(0.0,64.0,mode>=64.0))<3.5 || (mode>10.5 && mode<11.5) {out.uv_sd = vec4(out.uv_sd.xy, floor(shade*255.0)/255.0, out.uv_sd.w);}
+    out.tint_hurt = vec4(tint, select(-1.0,clamp(tint.r*shade,0.0,1.0),mode>=64.0));
+    out.mode_white = vec2(mode-select(0.0,64.0,mode>=64.0), white/255.0);
     return out;
 }
 
@@ -194,8 +192,8 @@ fn vs_prism_entities(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32
     let view_position = prism_entity_camera.view * vec4(relative, 1.0);
     let clip = prism_entity_camera.projection * view_position;
     out.position = vec4(clip.x, -clip.y, (clip.z + clip.w) * 0.5, clip.w);
-    out.prism_view_position = view_position.xyz;
-    out.prism_light = select(vec2(0.0, 1.0), prism_light, has_light);
+    out.prism = vec4(view_position.xyz, select(0.0, prism_light.x, has_light));
+    out.lit = vec4(out.lit.xyz, select(1.0, prism_light.y, has_light));
     return out;
 }
 
@@ -209,29 +207,29 @@ struct PrismEntityGbuffer {
 
 @fragment
 fn fs_prism_entities(in: VertexOut) -> PrismEntityGbuffer {
-    let tangent = dpdx(in.prism_view_position);
-    let bitangent = dpdy(in.prism_view_position);
+    let tangent = dpdx(in.prism.xyz);
+    let bitangent = dpdy(in.prism.xyz);
     let normal = normalize(cross(tangent, bitangent));
-    let facing = select(-normal, normal, dot(normal, in.prism_view_position) < 0.0);
+    let facing = select(-normal, normal, dot(normal, in.prism.xyz) < 0.0);
     let encoded_normal = vec4(facing * 0.5 + 0.5, 1.0);
     var color = surface_color(in);
     if color.a <= 0.1 { discard; }
-    if in.hurt_red >= 0.0 {
-        color = vec4(mix(color.rgb, vec3(in.hurt_red, 0.0, 0.0), 0.4), color.a);
+    if in.tint_hurt.w >= 0.0 {
+        color = vec4(mix(color.rgb, vec3(in.tint_hurt.w, 0.0, 0.0), 0.4), color.a);
     }
-    color = vec4(mix(color.rgb, vec3(1.0), in.white), color.a);
-    let block_light = in.prism_light.x * in.prism_light.x * in.prism_light.x;
-    return PrismEntityGbuffer(color, vec4(1.0 / 255.0, block_light, in.prism_light.y, 1.0),
+    color = vec4(mix(color.rgb, vec3(1.0), in.mode_white.y), color.a);
+    let block_light = in.prism.w * in.prism.w * in.prism.w;
+    return PrismEntityGbuffer(color, vec4(1.0 / 255.0, block_light, in.lit.w, 1.0),
         encoded_normal, vec4(0.0, 0.0, 0.0, 1.0), encoded_normal);
 }
 
 @fragment
 fn fs_terrain(in: VertexOut) -> @location(0) vec4<f32> {
     var color = surface_color(in);
-    if in.hurt_red>=0.0 { color=vec4(mix(color.rgb,vec3(in.hurt_red,0.0,0.0),0.4),color.a); }
-    if in.white>0.0 { color=vec4(mix(color.rgb,vec3(1.0),in.white),color.a); }
-    let terrain = any(in.fog_relative != vec3(0.0));
-    let fog = fog_amount(select(in.distance, length(in.fog_relative), terrain));
+    if in.tint_hurt.w>=0.0 { color=vec4(mix(color.rgb,vec3(in.tint_hurt.w,0.0,0.0),0.4),color.a); }
+    if in.mode_white.y>0.0 { color=vec4(mix(color.rgb,vec3(1.0),in.mode_white.y),color.a); }
+    let terrain = any(in.fog.xyz != vec3(0.0));
+    let fog = fog_amount(select(in.uv_sd.w, length(in.fog.xyz), terrain));
     return vec4(mix(color.rgb,camera.fog.rgb,fog),color.a);
 }
 
@@ -262,17 +260,20 @@ fn vs_sign_text(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
         f32(bitcast<i32>(tile<<16u)>>24),f32(bitcast<i32>(tile<<8u)>>24));
     let sign_center=anchor+vec3(0.5)+sign_origin.xyz;
     if dot(sign_center,sign_center)>=4096.0 {out.position=vec4(0.0,0.0,2.0,1.0);}
-    out.uv=uv;out.tint=tint;out.shade=shade;out.mode=mode;out.tile=tile;
-    out.distance=length(relative);out.lit_tint=clamp(tint*shade,vec3(0.0),vec3(1.0));
-    out.hurt_red=-1.0; return out;
+    out.uv_sd = vec4(uv, shade, length(relative));
+    out.tint_hurt = vec4(tint, -1.0);
+    out.mode_white = vec2(mode, out.mode_white.y);
+    out.tile = tile;
+    out.lit = vec4(clamp(tint*shade,vec3(0.0),vec3(1.0)), 0.0);
+    out.tint_hurt = vec4(out.tint_hurt.xyz, -1.0); return out;
 }
 
 // A "%blur%" texture: GL_LINEAR over one UI layer.
 fn ui_linear(uv: vec2<f32>, layer: i32) -> vec4<f32> {
-    let p=clamp(uv,vec2<f32>(0.0),vec2<f32>(1.0))*f32(textureDimensions(ui_textures).x)-0.5;
+    let p=clamp(uv,vec2<f32>(0.0),vec2<f32>(1.0))*f32(256u)-0.5;
     let f=fract(p);
-    let a=clamp(vec2<i32>(floor(p)),vec2<i32>(0),vec2<i32>(textureDimensions(ui_textures))-vec2<i32>(1));
-    let b=clamp(vec2<i32>(floor(p))+vec2<i32>(1),vec2<i32>(0),vec2<i32>(textureDimensions(ui_textures))-vec2<i32>(1));
+    let a=clamp(vec2<i32>(floor(p)),vec2<i32>(0),vec2<i32>(vec2<u32>(256u,256u))-vec2<i32>(1));
+    let b=clamp(vec2<i32>(floor(p))+vec2<i32>(1),vec2<i32>(0),vec2<i32>(vec2<u32>(256u,256u))-vec2<i32>(1));
     let top=mix(textureLoad(ui_textures,a,layer,0),textureLoad(ui_textures,vec2<i32>(b.x,a.y),layer,0),f.x);
     let bottom=mix(textureLoad(ui_textures,vec2<i32>(a.x,b.y),layer,0),textureLoad(ui_textures,b,layer,0),f.x);
     return mix(top,bottom,f.y);
@@ -300,17 +301,17 @@ fn minimap_texel(source: vec2<f32>, side: i32, filtering: bool, texel_pixels: f3
 }
 
 fn minimap_color(in: VertexOut) -> vec4<f32> {
-    let local = in.tint.xy;
+    let local = in.tint_hurt.xy;
     let axis = abs(local);
-    let radius = in.tint.z;
+    let radius = in.tint_hurt.z;
     let round = (in.tile & 1u) != 0u;
     let straight = max(axis.x, axis.y) - radius;
     let chamfer = (axis.x + axis.y - 2.0 * radius + 2.0) * 0.7071068;
     let radial = length(local);
     let distance = select(max(straight, chamfer), radial - radius, round);
-    let edge = 1.0 - smoothstep(1.5 - in.shade, 1.5 + in.shade, distance);
-    let inner = 1.0 - smoothstep(-in.shade, in.shade, distance);
-    let terrain = minimap_texel(in.uv, i32(in.tile >> 3u), (in.tile & 2u) != 0u, in.distance);
+    let edge = 1.0 - smoothstep(1.5 - in.uv_sd.z, 1.5 + in.uv_sd.z, distance);
+    let inner = 1.0 - smoothstep(-in.uv_sd.z, in.uv_sd.z, distance);
+    let terrain = minimap_texel(in.uv_sd.xy, i32(in.tile >> 3u), (in.tile & 2u) != 0u, in.uv_sd.w);
     let opacity = select(1.0, 0.7, (in.tile & 4u) != 0u);
     let background = vec3(0.035, 0.08, 0.10);
     // Light falls from the upper left onto a beveled graphite rim.
@@ -329,162 +330,108 @@ fn minimap_color(in: VertexOut) -> vec4<f32> {
 }
 
 fn surface_color(in: VertexOut) -> vec4<f32> {
-    if in.mode == 53.0 {
+    // One rounded integer rather than a pair of float bounds per mode: the
+    // Adreno 305 compiler allows only about a hundred distinct constants.
+    let m = i32(floor(in.mode_white.x + 0.5));
+    if m == 53 {
         return minimap_color(in);
     }
-    if in.mode == 54.0 {
-        let fallback = (in.tile & 0x80000000u) != 0u;
+    if m == 54 {
+        // Test the high bit by shifting: Adreno 305 misreads unsigned literals,
+        // and 0x80000000 does not fit its 32-bit signed literal parser.
+        let fallback = (in.tile >> 31u) != 0u;
         let layer = i32(in.tile & 0x7fffffffu);
         var skin: vec4<f32>;
         if fallback {
-            skin = textureLoad(skins, vec2<i32>(in.uv * vec2<f32>(textureDimensions(skins))), layer, 0);
+            skin = textureLoad(skins, vec2<i32>(in.uv_sd.xy * vec2<f32>(vec2<u32>(64u,64u))), layer, 0);
         } else {
-            skin = textureLoad(player_textures, vec2<i32>(in.uv * 64.0), layer, 0);
+            skin = textureLoad(player_textures, vec2<i32>(in.uv_sd.xy * 64.0), layer, 0);
         }
-        return vec4(skin.rgb, skin.a * in.shade);
+        return vec4(skin.rgb, skin.a * in.uv_sd.z);
     }
     var color = vec4(1.0);
-    if in.mode>42.5 && in.mode<43.5 {return vec4(in.tint,in.shade);
-    } else if in.mode>38.5 && in.mode<39.5 {
-        let pixel=clamp(vec2<i32>(floor(in.uv*f32(textureDimensions(ui_textures).x))),vec2<i32>(0),vec2<i32>(textureDimensions(ui_textures))-vec2<i32>(1));
+    if m == 43 {return vec4(in.tint_hurt.xyz,in.uv_sd.z);
+    } else if m == 39 {
+        let pixel=clamp(vec2<i32>(floor(in.uv_sd.xy*f32(256u))),vec2<i32>(0),vec2<i32>(vec2<u32>(256u,256u))-vec2<i32>(1));
         color=textureLoad(ui_textures,pixel,14,0);
-        let alpha=color.a*in.shade;
+        let alpha=color.a*in.uv_sd.z;
         if alpha<0.1 {discard;}
         return vec4(color.rgb,alpha);
-    } else if in.mode>8.5 && in.mode<9.5 {
-        let crack=sample_tile(in.tile,in.uv);
+    } else if m == 9 {
+        let crack=sample_tile(in.tile,in.uv_sd.xy);
         // RenderGlobal uses glColor(1,1,1,.5), alpha test > .1,
         // and GL_DST_COLOR/GL_SRC_COLOR with vertex colours disabled.
         if crack.a*0.5<=0.1 {discard;}
         return vec4(crack.rgb,crack.a*0.5);
-    } else if in.mode>34.5 && in.mode<35.5 {
-        color=sample_skin(in.tile,in.uv); if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.lit_tint,color.a);
-    } else if in.mode>35.5 && in.mode<36.5 {
-        color=sample_tile(in.tile,in.uv); if color.a<0.1 {discard;}
-        return vec4(color.rgb,color.a*in.shade);
-    } else if in.mode>36.5 && in.mode<37.5 {
-        var uv=in.uv;
+    } else if m == 35 {
+        color=sample_skin(in.tile,in.uv_sd.xy); if color.a<0.1 {discard;}
+        return vec4(color.rgb*in.lit.xyz,color.a);
+    } else if m == 36 {
+        color=sample_tile(in.tile,in.uv_sd.xy); if color.a<0.1 {discard;}
+        return vec4(color.rgb,color.a*in.uv_sd.z);
+    } else if m == 37 {
+        var uv=in.uv_sd.xy;
         if in.tile==238u {uv=fract(uv);}
         color=sample_tile(in.tile,uv);
-        return vec4(color.rgb*in.shade,1.0);
-    } else if in.mode>37.5 && in.mode<38.5 {
-        color=sample_tile(in.tile,in.uv);
-        return vec4(min(color.rgb*in.shade+in.tint,vec3(1.0)),1.0);
-    } else if in.mode>41.5 && in.mode<42.5 {
-        let size=textureDimensions(atlas,0);
-        let pixel=vec2<i32>(floor(fract(in.uv)*vec2<f32>(size)));
+        return vec4(color.rgb*in.uv_sd.z,1.0);
+    } else if m == 38 {
+        color=sample_tile(in.tile,in.uv_sd.xy);
+        return vec4(min(color.rgb*in.uv_sd.z+in.tint_hurt.xyz,vec3(1.0)),1.0);
+    } else if m == 42 {
+        let size=vec2<u32>(256u,256u);
+        let pixel=vec2<i32>(floor(fract(in.uv_sd.xy)*vec2<f32>(size)));
         color=textureLoad(atlas,pixel,0);
-        return vec4(color.rgb*in.tint,1.0);
-    } else if in.mode>40.5 && in.mode<41.5 {
-        let pixel=vec2<i32>(floor(fract(in.uv)*f32(textureDimensions(ui_textures).x)));
+        return vec4(color.rgb*in.tint_hurt.xyz,1.0);
+    } else if m == 41 {
+        let pixel=vec2<i32>(floor(fract(in.uv_sd.xy)*f32(256u)));
         color=textureLoad(ui_textures,pixel,15,0);
-        return vec4(color.rgb*in.tint,color.a*in.shade);
-    } else if in.mode>39.5 && in.mode<40.5 {
-        color=sample_tile(in.tile,in.uv); if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.lit_tint,color.a);
-    } else if in.mode>43.5 && in.mode<44.5 {
-        let pixel=clamp(vec2<i32>(floor(in.uv*64.0)),vec2<i32>(0),vec2<i32>(63));
+        return vec4(color.rgb*in.tint_hurt.xyz,color.a*in.uv_sd.z);
+    } else if m == 40 {
+        color=sample_tile(in.tile,in.uv_sd.xy); if color.a<0.1 {discard;}
+        return vec4(color.rgb*in.lit.xyz,color.a);
+    } else if m == 44 {
+        let pixel=clamp(vec2<i32>(floor(in.uv_sd.xy*64.0)),vec2<i32>(0),vec2<i32>(63));
         color=textureLoad(player_textures,pixel,i32(in.tile),0); if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.tint,color.a);
-    } else if in.mode>44.5 && in.mode<45.5 {
+        return vec4(color.rgb*in.tint_hurt.xyz,color.a);
+    } else if m == 45 {
         // armor/power.png, 64x32 in the top of its square layer, repeating as it scrolls.
-        let side = textureDimensions(skins,0).x;
-        let pixel = vec2<i32>(floor(fract(in.uv)*vec2<f32>(f32(side),f32(side/2u))));
+        let side = 64u;
+        let pixel = vec2<i32>(floor(fract(in.uv_sd.xy)*vec2<f32>(f32(side),f32(side/2u))));
         color=textureLoad(skins,pixel,i32(in.tile),0); if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.tint,1.0);
-    } else if in.mode>51.5 && in.mode<52.5 {
-        let pixel=clamp(vec2<i32>(floor(in.uv*f32(textureDimensions(ui_textures).x))),vec2<i32>(0),vec2<i32>(textureDimensions(ui_textures))-vec2<i32>(1));
+        return vec4(color.rgb*in.tint_hurt.xyz,1.0);
+    } else if m == 52 {
+        let pixel=clamp(vec2<i32>(floor(in.uv_sd.xy*f32(256u))),vec2<i32>(0),vec2<i32>(vec2<u32>(256u,256u))-vec2<i32>(1));
         color=textureLoad(ui_textures,pixel,23,0);
         if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.tint,color.a);
-    } else if in.mode>50.5 && in.mode<51.5 {
+        return vec4(color.rgb*in.tint_hurt.xyz,color.a);
+    } else if m == 51 {
         // The title's stone letters: drawn, then drawn again with GL_SRC_COLOR, GL_ONE.
-        let stone=sample_tile(in.tile,in.uv).rgb*in.lit_tint;
+        let stone=sample_tile(in.tile,in.uv_sd.xy).rgb*in.lit.xyz;
         return vec4(min(stone+stone*stone,vec3<f32>(1.0)),1.0);
-    } else if in.mode>48.5 && in.mode<49.5 {
+    } else if m == 49 {
         // misc/vignette.png darkens by its own brightness (GL_ZERO, GL_ONE_MINUS_SRC_COLOR).
-        return vec4(0.0,0.0,0.0,ui_linear(in.uv,21).r*in.shade);
-    } else if in.mode>49.5 && in.mode<50.5 {
+        return vec4(0.0,0.0,0.0,ui_linear(in.uv_sd.xy,21).r*in.uv_sd.z);
+    } else if m == 50 {
         // misc/pumpkinblur.png, blended as it is.
-        return ui_linear(in.uv,22);
-    } else if in.mode>47.5 && in.mode<48.5 {
-        // RenderSpider's eyes: unlit, blended by the alpha the mesh worked out.
-        color=sample_skin(in.tile,in.uv); if color.a<0.1 {discard;}
-        return vec4(color.rgb,color.a*in.tint.r);
-    } else if in.mode>45.5 && in.mode<47.5 {
-        // achievement/bg.png and gui/slot.png, the layers after the first nineteen.
-        let pixel=clamp(vec2<i32>(floor(in.uv*f32(textureDimensions(ui_textures).x))),vec2<i32>(0),vec2<i32>(textureDimensions(ui_textures))-vec2<i32>(1));
-        color=textureLoad(ui_textures,pixel,i32(in.mode)-27,0);
+        return ui_linear(in.uv_sd.xy,22);
+    } else if m == 8 {
+        // Solid fill: the vertex colour with no texture.
+        return vec4(in.tint_hurt.xyz*in.uv_sd.z, 1.0);
+    } else if m == 12 {
+        // Translucent overlay: colour with the vertex shade as alpha.
+        return vec4(in.tint_hurt.xyz, in.uv_sd.z);
+    } else if m == 13 || m >= 20 || (m >= 4 && m <= 7) {
+        // Every UI texture through one sampler: widgets (4-7 map to layer
+        // N-4), the default font (13, layer 3) and UI sprites (N-20). This
+        // draws the dirt background (24), buttons, borders, icons, labels
+        // and the logo halves. Shade is 1 for sprites, so applying it here
+        // only affects the fading font.
+        let layer = select(select(m - 4, 3, m == 13), m - 20, m >= 20);
+        color=textureSampleLevel(ui_textures,atlas_sampler,in.uv_sd.xy,layer,0.0);
         if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.tint,color.a);
-    } else if in.mode>=20.0 {
-        let pixel=clamp(vec2<i32>(floor(in.uv*f32(textureDimensions(ui_textures).x))),vec2<i32>(0),vec2<i32>(textureDimensions(ui_textures))-vec2<i32>(1));
-        color=textureLoad(ui_textures,pixel,i32(in.mode)-20,0);
-        if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.tint,color.a);
-    } else if in.mode>10.5 && in.mode<11.5 {
-        color=sample_water_tile(in.tile,in.uv);
-        // Render's fire sheets use GL_ALPHA_TEST. Transparent texels must not
-        // write entity depth or hide the next animated flame layer.
-        if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.shade,color.a);
-    } else if in.mode>12.5 && in.mode<13.5 {
-        let pixel=clamp(vec2<i32>(floor(in.uv*f32(textureDimensions(ui_textures).x))),vec2<i32>(0),vec2<i32>(textureDimensions(ui_textures))-vec2<i32>(1));
-        let font=textureLoad(ui_textures,pixel,3,0);if font.a<0.1 {discard;}return vec4(font.rgb*in.tint,font.a*in.shade);
-    } else if in.mode>18.5 && in.mode<19.5 {
-        color=sample_terrain_atlas(in.uv); if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.lit_tint,color.a);
-    } else if in.mode>17.5 && in.mode<18.5 {
-        color=sample_sheet(in.tile,in.uv); if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.lit_tint,color.a);
-    } else if in.mode>16.5 && in.mode<17.5 {
-        let pixel=clamp(vec2<i32>(floor(in.uv*f32(textureDimensions(ui_textures).x))),vec2<i32>(0),vec2<i32>(textureDimensions(ui_textures))-vec2<i32>(1));
-        color=textureLoad(ui_textures,pixel,2,0); if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.lit_tint,1.0);
-    } else if in.mode>15.5 && in.mode<16.5 {
-        let size=textureDimensions(atlas,0);
-        let pixel=clamp(vec2<i32>(floor(in.uv*vec2<f32>(size))),vec2<i32>(0),vec2<i32>(size)-vec2<i32>(1));
-        color=textureLoad(atlas,pixel,0); if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.lit_tint,1.0);
-    } else if in.mode>14.5 && in.mode<15.5 {
-        let pixel=clamp(vec2<i32>(floor(in.uv*64.0)),vec2<i32>(0),vec2<i32>(63));
-        color=textureLoad(player_textures,pixel,i32(in.tile),0); if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.lit_tint,1.0);
-    } else if in.mode>13.5 && in.mode<14.5 {
-        color=sample_sheet(in.tile,in.uv); if color.a<0.1 {discard;}
-        return vec4(color.rgb*in.lit_tint,1.0);
-    } else if in.mode>11.5 { return vec4(in.tint,in.shade);
-    } else if in.mode>9.5 { return vec4(0.0,0.0,0.0,select(0.4,1.0,in.uv.y>0.5));
-    } else if in.mode>7.5 {
-        color = vec4(in.tint,1.0);
-    } else if in.mode>3.5 {
-        let layer = i32(in.mode)-4;
-        let pixel = clamp(vec2<i32>(floor(in.uv*f32(textureDimensions(ui_textures).x))),vec2<i32>(0),vec2<i32>(textureDimensions(ui_textures))-vec2<i32>(1));
-        color = textureLoad(ui_textures,pixel,layer,0);
-        if color.a<0.1 {discard;}
-        color = vec4(color.rgb*in.tint,color.a);
-    } else if in.mode>2.5 {
-        color = sample_skin(in.tile,in.uv);
-        if color.a<0.1 {discard;}
-        color = vec4(color.rgb,1.0);
-    } else if in.mode>1.5 {
-        // Beta fills liquid sprites at runtime; raw terrain.png contains placeholders.
-        color = vec4(1.0);
-    } else {
-        // Greedy-merged cube faces span several blocks with UVs 0..size, so the
-        // tile repeats once per block. Unit faces stay within 0..1 and clamp.
-        let uv = select(in.uv, fract(in.uv), in.uv > vec2(1.0));
-        color = sample_tile(in.tile,uv);
-        if color.a<0.1 { discard; }
-        color = vec4(color.rgb,1.0);
-        if in.mode>0.5 {
-            let overlay = sample_tile(38u,uv);
-            return vec4(mix(color.rgb*in.shade,overlay.rgb*in.lit_tint,overlay.a),1.0);
-        }
-    }
-    if in.mode<3.5 {return vec4(color.rgb*in.lit_tint,color.a);}
-    return vec4(color.rgb*in.shade,color.a);
+        return vec4(color.rgb*in.tint_hurt.xyz*in.uv_sd.z,color.a*in.uv_sd.z);
+    } else { return vec4(1.0); }
+
 }
 
 // Chunk faces in modes 0-2 on tiles with no transparent texels: the same
@@ -493,25 +440,26 @@ fn surface_color(in: VertexOut) -> vec4<f32> {
 // or hurt tint.
 @fragment
 fn fs_chunk_opaque(in: VertexOut) -> @location(0) vec4<f32> {
-    var color = vec4(in.lit_tint, 1.0);
-    if in.mode < 1.5 {
-        let uv = select(in.uv, fract(in.uv), in.uv > vec2(1.0));
+    let m = i32(floor(in.mode_white.x + 0.5));
+    var color = vec4(in.lit.xyz, 1.0);
+    if m <= 1 {
+        let uv = select(in.uv_sd.xy, fract(in.uv_sd.xy), in.uv_sd.xy > vec2(1.0));
         let base = sample_tile(in.tile, uv).rgb;
-        color = vec4(base * in.lit_tint, 1.0);
-        if in.mode > 0.5 {
+        color = vec4(base * in.lit.xyz, 1.0);
+        if m >= 1 {
             let overlay = sample_tile(38u, uv);
-            color = vec4(mix(base * in.shade, overlay.rgb * in.lit_tint, overlay.a), 1.0);
+            color = vec4(mix(base * in.uv_sd.z, overlay.rgb * in.lit.xyz, overlay.a), 1.0);
         }
     }
-    let terrain = any(in.fog_relative != vec3(0.0));
-    let fog = fog_amount(select(in.distance, length(in.fog_relative), terrain));
+    let terrain = any(in.fog.xyz != vec3(0.0));
+    let fog = fog_amount(select(in.uv_sd.w, length(in.fog.xyz), terrain));
     return vec4(mix(color.rgb, camera.fog.rgb, fog), 1.0);
 }
 
 @fragment
 fn fs_overlay(in: VertexOut) -> @location(0) vec4<f32> {
     var color = surface_color(in);
-    if in.hurt_red>=0.0 { color=vec4(mix(color.rgb,vec3(in.hurt_red,0.0,0.0),0.4),color.a); }
+    if in.tint_hurt.w>=0.0 { color=vec4(mix(color.rgb,vec3(in.tint_hurt.w,0.0,0.0),0.4),color.a); }
     return color;
 }
 
@@ -531,10 +479,13 @@ fn vs_hand(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
     out.position = vec4(position.x*f/aspect,position.y*f,
         -10.0/9.95*position.z-0.5/9.95,-position.z);
     out.position.z=out.position.w-out.position.z;
-    out.uv=uv; out.tint=tint; out.shade=shade; out.mode=mode; out.tile=tile; out.distance=0.0;
-    out.lit_tint=floor(clamp(tint*shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
-    if mode<3.5 {out.shade=floor(shade*255.0)/255.0;}
-    out.hurt_red=-1.0; return out;
+    out.uv_sd = vec4(uv, shade, 0.0);
+    out.tint_hurt = vec4(tint, -1.0);
+    out.mode_white = vec2(mode, 0.0);
+    out.tile = tile;
+    out.lit = vec4(floor(clamp(tint*shade,vec3(0.0),vec3(1.0))*255.0)/255.0, 0.0);
+    if mode<3.5 {out.uv_sd = vec4(out.uv_sd.xy, floor(shade*255.0)/255.0, out.uv_sd.w);}
+    return out;
 }
 
 @vertex
@@ -545,15 +496,18 @@ fn vs_hud(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
     out.position=vec4(position.x/camera.viewport.x*2.0-1.0,1.0-position.y/camera.viewport.y*2.0,0.0,1.0);
     // The inventory's player is hurt like the one in the world: mode + 64.
     let hurt=mode>=64.0;
-    out.uv=uv; out.tint=tint; out.shade=shade; out.mode=mode-select(0.0,64.0,hurt); out.tile=tile; out.distance=0.0;
-    if mode == 53.0 { out.distance = position.z; }
-    out.lit_tint=floor(clamp(tint*shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
-    out.hurt_red=select(-1.0,clamp(tint.r*shade,0.0,1.0),hurt); return out;
+    out.uv_sd = vec4(uv, shade, 0.0);
+    out.tint_hurt = vec4(tint, select(-1.0,clamp(tint.r*shade,0.0,1.0),hurt));
+    out.mode_white = vec2(mode-select(0.0,64.0,hurt), out.mode_white.y);
+    out.tile = tile;
+    if mode == 53.0 { out.uv_sd.w = position.z; }
+    out.lit = vec4(floor(clamp(tint*shade,vec3(0.0),vec3(1.0))*255.0)/255.0, 0.0);
+    return out;
 }
 
 fn sample_skin(packed: u32, uv: vec2<f32>) -> vec4<f32> {
     let layer = i32(packed&31u);
-    let scale = textureDimensions(skins,0).x/64u;
+    let scale = 1u;
     let origin = vec2<u32>((packed>>5u)&63u,(packed>>11u)&63u)*scale;
     let size = vec2<u32>((packed>>17u)&63u,(packed>>23u)&63u)*scale;
     let pixel = clamp(vec2<i32>(floor(uv*vec2<f32>(size))),vec2<i32>(0),vec2<i32>(size)-vec2<i32>(1));
@@ -561,7 +515,7 @@ fn sample_skin(packed: u32, uv: vec2<f32>) -> vec4<f32> {
 }
 
 fn sample_tile(tile: u32, uv: vec2<f32>) -> vec4<f32> {
-    let tile_size = textureDimensions(atlas,0)/16u;
+    let tile_size = vec2<u32>(256u,256u)/16u;
     let origin = vec2<u32>(tile%16u,tile/16u)*tile_size;
     let pixel = clamp(vec2<i32>(floor(uv*vec2<f32>(tile_size))),
         vec2<i32>(0),vec2<i32>(tile_size)-vec2<i32>(1));
@@ -576,7 +530,7 @@ fn sample_water_tile(tile: u32, uv: vec2<f32>) -> vec4<f32> {
 }
 
 fn sample_terrain_atlas(uv: vec2<f32>) -> vec4<f32> {
-    let size = textureDimensions(atlas, 0);
+    let size = vec2<u32>(256u,256u);
     let pixel = clamp(vec2<i32>(floor(uv * vec2<f32>(size))), vec2(0), vec2<i32>(size) - vec2(1));
     return textureLoad(atlas, pixel, 0);
 }
@@ -670,7 +624,7 @@ fn fs_celestial(in: SkyRay) -> @location(0) vec4<f32> {
     if any(abs(hit)>vec2(half_size)) {discard;}
     let uv=select(vec2(0.5-hit.x/40.0,0.5+hit.y/40.0),vec2(0.5)+hit/60.0,sun);
     let layer=select(atmosphere.celestial.y,atmosphere.celestial.x,sun);
-    let texel=textureLoad(ui_textures,vec2<i32>(clamp(floor(uv*f32(textureDimensions(ui_textures).x)),vec2(0.0),vec2<f32>(textureDimensions(ui_textures))-vec2(1.0))),i32(layer),0);
+    let texel=textureLoad(ui_textures,vec2<i32>(clamp(floor(uv*f32(256u)),vec2(0.0),vec2<f32>(vec2<u32>(256u,256u))-vec2(1.0))),i32(layer),0);
     return vec4(texel.rgb,texel.a*atmosphere.stars.z);
 }
 struct SunriseVertex {
@@ -707,7 +661,7 @@ fn vs_clouds(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @loca
 }
 @fragment
 fn fs_clouds(in: SkyVertex) -> @location(0) vec4<f32> {
-    let texel=textureLoad(ui_textures,vec2<i32>(floor(fract(in.uv)*f32(textureDimensions(ui_textures).x))),11,0);
+    let texel=textureLoad(ui_textures,vec2<i32>(floor(fract(in.uv)*f32(256u))),11,0);
     let alpha=texel.a*atmosphere.cloud.a;
     if alpha<0.1 {discard;}
     let tint=floor(clamp(atmosphere.cloud.rgb*in.shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
@@ -735,7 +689,7 @@ fn vs_weather(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
 }
 @fragment
 fn fs_weather(in: RainVertex) -> @location(0) vec4<f32> {
-    let texel=textureLoad(ui_textures,vec2<i32>(fract(in.uv)*f32(textureDimensions(ui_textures).x)),in.layer,0);
+    let texel=textureLoad(ui_textures,vec2<i32>(fract(in.uv)*f32(256u)),in.layer,0);
     let alpha=texel.a*in.alpha;
     if alpha<=0.01 {discard;}
     let fog=fog_amount(in.distance);
@@ -746,16 +700,16 @@ fn fs_weather(in: RainVertex) -> @location(0) vec4<f32> {
 // every layer of the mob/armor array.
 fn sample_sheet(layer: u32, uv: vec2<f32>) -> vec4<f32> {
     if layer==33u {
-        let size=textureDimensions(paintings,0);
+        let size=vec2<u32>(256u,256u);
         let pixel=clamp(vec2<i32>(floor(uv*vec2<f32>(size))),vec2<i32>(0),vec2<i32>(size)-vec2<i32>(1));
         return textureLoad(paintings,pixel,0);
     }
     if layer==34u {
-        let size=textureDimensions(particles,0);
+        let size=vec2<u32>(256u,256u);
         let pixel=clamp(vec2<i32>(floor(uv*vec2<f32>(size))),vec2<i32>(0),vec2<i32>(size)-vec2<i32>(1));
         return textureLoad(particles,pixel,0);
     }
-    let size=textureDimensions(skins,0);
+    let size=vec2<u32>(64u,64u);
     let pixel=clamp(vec2<i32>(floor(uv*vec2<f32>(size))),vec2<i32>(0),vec2<i32>(size)-vec2<i32>(1));
     return textureLoad(skins,pixel,i32(layer),0);
 }

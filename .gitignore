@@ -1,6 +1,7 @@
 /target/
 /upstream/
 /.local/
+/.freebuff/
 graphify-out/
 *.log
 .DS_Store

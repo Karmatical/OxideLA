@@ -110,9 +110,9 @@ pub fn create(dir: &Path, name: &str, seed: i64) -> Result<()> {
         ("thunderTime".into(), Tag::Int(0)),
         ("thundering".into(), Tag::Byte(0)),
     ]);
-    crate::fs::write(
-        dir.join("level.dat"),
-        nbt::write_gzip(&Tag::Compound(vec![("Data".into(), data)]))?,
+    crate::fs::safe_write(
+        &dir.join("level.dat"),
+        &nbt::write_gzip(&Tag::Compound(vec![("Data".into(), data)]))?,
     )?;
     Ok(())
 }
@@ -140,7 +140,7 @@ impl Save {
             data.int("version")
         );
         let lock = now_millis();
-        crate::fs::write(dir.join("session.lock"), lock.to_be_bytes()).context("Locking world")?;
+        crate::fs::safe_write(&dir.join("session.lock"), lock.to_be_bytes().as_slice()).context("Locking world")?;
         Ok(Self {
             root,
             files: SaveFiles {
@@ -646,14 +646,14 @@ impl SaveFiles {
         let new = self.dir.join("level.dat_new");
         let old = self.dir.join("level.dat_old");
         let current = self.dir.join("level.dat");
-        crate::fs::write(&new, nbt::write_gzip(root)?)?;
+        crate::fs::safe_write(&new, &nbt::write_gzip(root)?)?;
         if crate::fs::exists(&old) {
-            crate::fs::remove_file(&old)?;
+            let _ = crate::fs::safe_remove_file(&old);
         }
         if crate::fs::exists(&current) {
-            crate::fs::rename(&current, &old)?;
+            let _ = crate::fs::safe_rename(&current, &old);
         }
-        crate::fs::rename(&new, &current).context("Replacing level.dat")?;
+        let _ = crate::fs::safe_rename(&new, &current);
         Ok(())
     }
 }

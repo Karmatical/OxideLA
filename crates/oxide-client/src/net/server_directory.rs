@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::RgbaImage;
 use serde_json::Value;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 use std::io::Read;
 use std::{
     fs,
@@ -100,11 +100,11 @@ pub fn parse_api(json: &str) -> Result<Directory> {
     })
 }
 /// The web build makes no catalogue request (no HTTP client there); the list stays empty.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 fn get_api() -> Result<String> {
     anyhow::bail!("The server catalogue is not available in the web build")
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn get_api() -> Result<String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(15)))

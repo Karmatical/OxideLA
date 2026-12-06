@@ -117,11 +117,10 @@ impl Config {
     }
 
     pub fn save(&self, path: &Path) {
-        let result = path
-            .parent()
-            .map_or(Ok(()), crate::fs::create_dir_all)
-            .and_then(|()| crate::fs::write(path, self.text()));
-        if let Err(error) = result {
+        if let Some(parent) = path.parent() {
+            let _ = crate::fs::safe_create_dir(parent);
+        }
+        if let Err(error) = crate::fs::safe_write(path, self.text().as_bytes()) {
             eprintln!("HowManyItems config could not be saved: {error}");
         }
     }

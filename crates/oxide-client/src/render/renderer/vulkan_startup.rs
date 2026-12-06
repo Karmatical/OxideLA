@@ -18,7 +18,7 @@ pub(super) struct VulkanStartup {
 impl VulkanStartup {
     pub(super) fn open(path: &Path, retry: bool) -> io::Result<Option<Self>> {
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            let _ = crate::fs::safe_create_dir(parent);
         }
         let file = OpenOptions::new()
             .read(true)

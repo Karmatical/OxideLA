@@ -546,7 +546,7 @@ impl App {
 
     /// The menu or HUD, the minimap, chat and the container cursor.
     fn build_ui(&mut self, view: &Camera, now: Instant) {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         let touch_ui = self.window.as_ref().map(|window| {
             let size = window.inner_size();
             self.touch_mesh((size.width, size.height))

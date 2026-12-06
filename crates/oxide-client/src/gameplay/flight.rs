@@ -1,6 +1,6 @@
 //! Hydra profile-gated flight; the game server still owns movement acceptance.
 use std::sync::mpsc;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 use std::time::Duration;
 
 pub struct Flight {
@@ -10,7 +10,7 @@ pub struct Flight {
 }
 impl Flight {
     /// The web build makes no profile request, so flight stays unavailable there.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
     pub fn lookup(_username: &str) -> Self {
         Self {
             allowed: false,
@@ -18,7 +18,7 @@ impl Flight {
             reply: None,
         }
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub fn lookup(username: &str) -> Self {
         let username = username.to_owned();
         let (tx, rx) = mpsc::channel();
@@ -51,7 +51,7 @@ fn granted(json: &str) -> bool {
         .and_then(|v| v.get("perks").and_then(|p| p.as_array()).cloned())
         .is_some_and(|perks| perks.iter().any(|p| p.as_str() == Some("staff_menu")))
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn fetch(username: &str) -> anyhow::Result<bool> {
     use std::io::Read;
     anyhow::ensure!(

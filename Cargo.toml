@@ -1,12 +1,15 @@
 [workspace]
 members = ["crates/oxide-client"]
-exclude = ["upstream/mc173", "upstream/horizon", "upstream/RetroMCP-Java", "vendor/wgpu-hal"]
+exclude = ["upstream/mc173", "upstream/horizon", "upstream/RetroMCP-Java", "vendor/wgpu-hal", "vendor/android-activity"]
 resolver = "2"
 
 # wgpu-hal 30.0.1 with NVIDIA's EGL window configs treated as presentable, so the
 # OpenGL backend works on Linux with the proprietary driver. See vendor/wgpu-hal/OXIDE_PATCH.md.
 [patch.crates-io]
 wgpu-hal = { path = "vendor/wgpu-hal" }
+# android-activity 0.6.1 with RTLD_NOLOAD removed from the self-dlopen, so the
+# native glue loads on Android 4.4 (API 19), where bionic rejects that flag.
+android-activity = { path = "vendor/android-activity" }
 
 [workspace.package]
 version = "1.1.0"

@@ -1,3 +1,7 @@
+[lib]
+name = "main"
+crate-type = ["cdylib", "rlib"]
+
 [package]
 name = "oxide-client"
 description = "Minecraft Beta 1.7.3 native Rust client project"
@@ -5,12 +9,19 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# Android 4.4 (API 19) is the floor. Note that android-activity locates the
+# native glue with dlopen(RTLD_NOLOAD), which bionic only accepts from API 21,
+# so the vendored/patched android-activity must drop that flag to run on 4.4.
+[package.metadata.android]
+min_sdk_version = 19
+
 [features]
 # Count heap allocations for the F3 panel. Off by default: it wraps every allocation.
 alloc-stats = []
 
 [build-dependencies]
 winresource = { version = "=0.1.34", default-features = false }
+
 
 [dependencies]
 anyhow = "1"
@@ -22,21 +33,22 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 pollster = "0.4"
 serde_json = "1"
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "wgsl"] }
-winit = "0.30.13"
+winit = { version = "0.30.13", features = ["android-native-activity"] }
 zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
-rodio = { version = "=0.21.1", default-features = false, features = ["playback", "lewton", "hound"] }
-lewton = "=0.10.2"
+
 base64 = "0.22"
 url = "2"
 # std's Instant and SystemTime natively; the browser's clock on the web, where std's panic.
 web-time = "1.1"
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 arboard = { version = "3.7.0", default-features = false }
+rodio = { version = "=0.21.1", default-features = false, features = ["playback", "lewton", "hound"] }
+lewton = "=0.10.2"
 
 # Controllers (src/app/gamepad.rs).
-[target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]
+[target.'cfg(not(any(target_os = "macos", target_arch = "wasm32", target_os = "android")))'.dependencies]
 gilrs = "0.11.2"
 
 # The browser build (docs/WEB.md): WebGPU, the page's canvas, storage and WebSocket.
@@ -72,5 +84,6 @@ objc2-game-controller = { version = "0.3.2", default-features = false, features 
     "GCPhysicalInputProfile",
 ] }
 
-[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
+[target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))'.dependencies]
 wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
+

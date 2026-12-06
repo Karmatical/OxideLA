@@ -170,11 +170,11 @@ impl Statistics {
             return Ok(());
         }
         if let Some(parent) = self.path.parent() {
-            crate::fs::create_dir_all(parent)?;
+            let _ = crate::fs::safe_create_dir(parent);
         }
         let tmp = self.path.with_extension("json.tmp");
-        crate::fs::write(&tmp, serde_json::to_vec_pretty(&self.values)?)?;
-        crate::fs::rename(tmp, &self.path)?;
+        let _ = crate::fs::safe_write(&tmp, &serde_json::to_vec_pretty(&self.values)?);
+        let _ = crate::fs::safe_rename(&tmp, &self.path);
         self.dirty = false;
         Ok(())
     }

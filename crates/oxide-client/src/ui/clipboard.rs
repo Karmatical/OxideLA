@@ -1,8 +1,8 @@
 //! Lazily acquired OS clipboard, retained for the lifetime of the application.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 #[derive(Default)]
 pub struct Clipboard(Option<arboard::Clipboard>);
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 impl Clipboard {
     fn get(&mut self) -> Result<&mut arboard::Clipboard, arboard::Error> {
         if self.0.is_none() {
@@ -20,10 +20,10 @@ impl Clipboard {
 
 /// The browser only reads its clipboard asynchronously and with permission, so the web
 /// build keeps text copied in the game for pasting in the game.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 #[derive(Default)]
 pub struct Clipboard(String);
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 impl Clipboard {
     pub fn read(&mut self) -> Result<String, std::convert::Infallible> {
         Ok(self.0.clone())

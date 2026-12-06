@@ -23,6 +23,36 @@ type ShaderStage<'a> = (
 );
 type NameBindingMap = FastHashMap<String, (super::BindingRegister, u8)>;
 
+/// Adreno 305's GLSL ES 3.00 compiler treats the `0u` literal as a signed
+/// integer and rejects it wherever a `uint` is expected. Spell zero with an
+/// explicit constructor instead. Other unsigned literals are accepted, and
+/// this only runs for embedded (ES) output, so desktop GL is untouched.
+fn patch_es_zero_uint_literals(source: &mut String) {
+    if !source.contains("0u") {
+        return;
+    }
+    let mut patched = String::with_capacity(source.len() + 16);
+    let bytes = source.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let zero_u = bytes[i] == b'0' && bytes.get(i + 1) == Some(&b'u');
+        let token_start = i == 0 || !is_shader_ident(bytes[i - 1]);
+        let token_end = bytes.get(i + 2).is_none_or(|b| !is_shader_ident(*b));
+        if zero_u && token_start && token_end {
+            patched.push_str("uint(0)");
+            i += 2;
+        } else {
+            patched.push(bytes[i] as char);
+            i += 1;
+        }
+    }
+    *source = patched;
+}
+
+fn is_shader_ident(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
 struct CompilationContext<'a> {
     layout: &'a super::PipelineLayout,
     sampler_map: &'a mut super::SamplerBindMap,
@@ -378,6 +408,10 @@ impl super::Device {
                 let msg = format!("{e}");
                 crate::PipelineError::Linkage(map_naga_stage(naga_stage), msg)
             })?;
+
+            if naga_options.version.is_es() {
+                patch_es_zero_uint_literals(&mut output);
+            }
 
             log::debug!("Naga generated shader:\n{output}");
 

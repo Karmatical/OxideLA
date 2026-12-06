@@ -12,16 +12,16 @@ use super::*;
 mod apple;
 #[cfg(target_os = "macos")]
 use apple::Source;
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32", target_os = "android")))]
 mod gilrs;
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+#[cfg(not(any(target_os = "macos", target_arch = "wasm32", target_os = "android")))]
 use self::gilrs::Source;
 
 /// The browser build has no controllers.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 #[derive(Default)]
 struct Source;
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", target_os = "android"))]
 impl Source {
     fn poll(&mut self, _state: &mut State) -> bool {
         false
