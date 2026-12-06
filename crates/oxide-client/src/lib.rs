@@ -1,0 +1,32 @@
+include!("main.rs");
+
+// Re-export modules at crate root for easier access
+pub use crate::world::biome;
+pub use crate::world::terrain;
+pub use crate::world::block;
+pub use crate::world::geometry;
+pub use crate::world::chunk;
+pub use crate::world::registry;
+pub use crate::world::shapes;
+pub use crate::world::lighting;
+pub use crate::entity::entities;
+pub use crate::entity::entities::Entities;
+pub use crate::net::protocol;
+pub use crate::audio::sound_rules;
+pub use crate::render::renderer::FrameStats;
+pub use crate::render::frame_metrics::FrameMeter;
+pub use crate::render::mesh;
+pub use crate::render::renderer;
+pub use crate::render::frame_metrics;
+pub use crate::gameplay::targeting;
+pub use crate::gameplay::inventory;
+pub use crate::gameplay::movement_environment;
+pub use crate::gameplay::camera;
+pub use crate::gameplay::interactions;
+pub use crate::gameplay::commands;
+pub use crate::net::wire;
+pub use crate::save::nbt;
+pub use crate::save::region_file;
+pub use crate::simulation::local_world;
+pub use crate::simulation::world_tick;
+pub use crate::ui::minimap;

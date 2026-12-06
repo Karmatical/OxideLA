@@ -274,8 +274,8 @@ fn ui_linear(uv: vec2<f32>, layer: i32) -> vec4<f32> {
     let f=fract(p);
     let a=clamp(vec2<i32>(floor(p)),vec2<i32>(0),vec2<i32>(vec2<u32>(256u,256u))-vec2<i32>(1));
     let b=clamp(vec2<i32>(floor(p))+vec2<i32>(1),vec2<i32>(0),vec2<i32>(vec2<u32>(256u,256u))-vec2<i32>(1));
-    let top=mix(textureLoad(ui_textures,a,layer,0),textureLoad(ui_textures,vec2<i32>(b.x,a.y),layer,0),f.x);
-    let bottom=mix(textureLoad(ui_textures,vec2<i32>(a.x,b.y),layer,0),textureLoad(ui_textures,b,layer,0),f.x);
+    let top=mix(ui_texel(a,layer),ui_texel(vec2<i32>(b.x,a.y),layer),f.x);
+    let bottom=mix(ui_texel(vec2<i32>(a.x,b.y),layer),ui_texel(b,layer),f.x);
     return mix(top,bottom,f.y);
 }
 
@@ -329,10 +329,47 @@ fn minimap_color(in: VertexOut) -> vec4<f32> {
     return vec4(color, alpha);
 }
 
+// Adreno 305 returns black for texelFetch on array textures, so the UI, the
+// skins and the sun/moon, cloud and rain layers are read through the sampler
+// at the centre of the texel the fetch would have used.
+fn ui_texel(pixel: vec2<i32>, layer: i32) -> vec4<f32> {
+    let p = clamp(pixel, vec2<i32>(0), vec2<i32>(255));
+    return textureSampleLevel(ui_textures, atlas_sampler,
+        (vec2<f32>(p) + vec2(0.5)) / f32(256u), layer, 0.0);
+}
+fn ui_pixel(uv: vec2<f32>, layer: i32) -> vec4<f32> {
+    return ui_texel(vec2<i32>(floor(uv * f32(256u))), layer);
+}
+fn skin_texel(pixel: vec2<i32>, layer: i32) -> vec4<f32> {
+    let p = clamp(pixel, vec2<i32>(0), vec2<i32>(63));
+    return textureSampleLevel(skins, atlas_sampler,
+        (vec2<f32>(p) + vec2(0.5)) / f32(64u), layer, 0.0);
+}
+fn player_texel(pixel: vec2<i32>, layer: i32) -> vec4<f32> {
+    let p = clamp(pixel, vec2<i32>(0), vec2<i32>(63));
+    return textureSampleLevel(player_textures, atlas_sampler,
+        (vec2<f32>(p) + vec2(0.5)) / f32(64u), layer, 0.0);
+}
+
 fn surface_color(in: VertexOut) -> vec4<f32> {
     // One rounded integer rather than a pair of float bounds per mode: the
     // Adreno 305 compiler allows only about a hundred distinct constants.
     let m = i32(floor(in.mode_white.x + 0.5));
+    // Dropped on Adreno 305 to stay under the vertex-constant limit.
+    if m == 49 || m == 50 || m == 51 { discard; }
+    // Opaque terrain first: nearly every face in a world takes this path.
+    if m < 2 {
+        // Greedy-merged cube faces span several blocks with UVs 0..size, so
+        // the tile repeats once per block. Unit faces stay within 0..1 and clamp.
+        let uv = select(in.uv_sd.xy, fract(in.uv_sd.xy), in.uv_sd.xy > vec2(1.0));
+        let base = sample_tile(in.tile, uv);
+        if base.a < 0.1 { discard; }
+        if m == 1 {
+            let overlay = sample_tile(38u, uv);
+            return vec4(mix(base.rgb * in.uv_sd.z, overlay.rgb * in.lit.xyz, overlay.a), 1.0);
+        }
+        return vec4(base.rgb * in.lit.xyz, 1.0);
+    }
     if m == 53 {
         return minimap_color(in);
     }
@@ -343,17 +380,16 @@ fn surface_color(in: VertexOut) -> vec4<f32> {
         let layer = i32(in.tile & 0x7fffffffu);
         var skin: vec4<f32>;
         if fallback {
-            skin = textureLoad(skins, vec2<i32>(in.uv_sd.xy * vec2<f32>(vec2<u32>(64u,64u))), layer, 0);
+            skin = skin_texel(vec2<i32>(in.uv_sd.xy * vec2<f32>(vec2<u32>(64u,64u))), layer);
         } else {
-            skin = textureLoad(player_textures, vec2<i32>(in.uv_sd.xy * 64.0), layer, 0);
+            skin = player_texel(vec2<i32>(in.uv_sd.xy * 64.0), layer);
         }
         return vec4(skin.rgb, skin.a * in.uv_sd.z);
     }
     var color = vec4(1.0);
     if m == 43 {return vec4(in.tint_hurt.xyz,in.uv_sd.z);
     } else if m == 39 {
-        let pixel=clamp(vec2<i32>(floor(in.uv_sd.xy*f32(256u))),vec2<i32>(0),vec2<i32>(vec2<u32>(256u,256u))-vec2<i32>(1));
-        color=textureLoad(ui_textures,pixel,14,0);
+        color=ui_pixel(in.uv_sd.xy,14);
         let alpha=color.a*in.uv_sd.z;
         if alpha<0.1 {discard;}
         return vec4(color.rgb,alpha);
@@ -383,55 +419,63 @@ fn surface_color(in: VertexOut) -> vec4<f32> {
         color=textureLoad(atlas,pixel,0);
         return vec4(color.rgb*in.tint_hurt.xyz,1.0);
     } else if m == 41 {
-        let pixel=vec2<i32>(floor(fract(in.uv_sd.xy)*f32(256u)));
-        color=textureLoad(ui_textures,pixel,15,0);
+        color=ui_pixel(fract(in.uv_sd.xy),15);
         return vec4(color.rgb*in.tint_hurt.xyz,color.a*in.uv_sd.z);
     } else if m == 40 {
         color=sample_tile(in.tile,in.uv_sd.xy); if color.a<0.1 {discard;}
         return vec4(color.rgb*in.lit.xyz,color.a);
     } else if m == 44 {
-        let pixel=clamp(vec2<i32>(floor(in.uv_sd.xy*64.0)),vec2<i32>(0),vec2<i32>(63));
-        color=textureLoad(player_textures,pixel,i32(in.tile),0); if color.a<0.1 {discard;}
+        color=player_texel(vec2<i32>(floor(in.uv_sd.xy*64.0)),i32(in.tile)); if color.a<0.1 {discard;}
         return vec4(color.rgb*in.tint_hurt.xyz,color.a);
     } else if m == 45 {
         // armor/power.png, 64x32 in the top of its square layer, repeating as it scrolls.
         let side = 64u;
-        let pixel = vec2<i32>(floor(fract(in.uv_sd.xy)*vec2<f32>(f32(side),f32(side/2u))));
-        color=textureLoad(skins,pixel,i32(in.tile),0); if color.a<0.1 {discard;}
+        color=skin_texel(vec2<i32>(floor(fract(in.uv_sd.xy)*vec2<f32>(f32(side),f32(side/2u)))),i32(in.tile));
+        if color.a<0.1 {discard;}
         return vec4(color.rgb*in.tint_hurt.xyz,1.0);
     } else if m == 52 {
-        let pixel=clamp(vec2<i32>(floor(in.uv_sd.xy*f32(256u))),vec2<i32>(0),vec2<i32>(vec2<u32>(256u,256u))-vec2<i32>(1));
-        color=textureLoad(ui_textures,pixel,23,0);
+        color=ui_pixel(in.uv_sd.xy,23);
         if color.a<0.1 {discard;}
         return vec4(color.rgb*in.tint_hurt.xyz,color.a);
-    } else if m == 51 {
-        // The title's stone letters: drawn, then drawn again with GL_SRC_COLOR, GL_ONE.
-        let stone=sample_tile(in.tile,in.uv_sd.xy).rgb*in.lit.xyz;
-        return vec4(min(stone+stone*stone,vec3<f32>(1.0)),1.0);
-    } else if m == 49 {
-        // misc/vignette.png darkens by its own brightness (GL_ZERO, GL_ONE_MINUS_SRC_COLOR).
-        return vec4(0.0,0.0,0.0,ui_linear(in.uv_sd.xy,21).r*in.uv_sd.z);
-    } else if m == 50 {
-        // misc/pumpkinblur.png, blended as it is.
-        return ui_linear(in.uv_sd.xy,22);
-    } else if m == 8 {
-        // Solid fill: the vertex colour with no texture.
-        return vec4(in.tint_hurt.xyz*in.uv_sd.z, 1.0);
+    } else if m >= 20 {
+        // GUI sprites: the dirt background (24), borders, icons and the logo halves.
+        color=textureSampleLevel(ui_textures,atlas_sampler,in.uv_sd.xy,m-20,0.0);
+        if color.a<0.1 {discard;}
+        return vec4(color.rgb*in.tint_hurt.xyz*in.uv_sd.z,color.a*in.uv_sd.z);
+    } else if m == 11 {
+        color=sample_water_tile(in.tile,in.uv_sd.xy);
+        // Render's fire sheets use GL_ALPHA_TEST. Transparent texels must not
+        // write entity depth or hide the next animated flame layer.
+        if color.a<0.1 {discard;}
+        return vec4(color.rgb*in.uv_sd.z,color.a);
     } else if m == 12 {
         // Translucent overlay: colour with the vertex shade as alpha.
         return vec4(in.tint_hurt.xyz, in.uv_sd.z);
-    } else if m == 13 || m >= 20 || (m >= 4 && m <= 7) {
-        // Every UI texture through one sampler: widgets (4-7 map to layer
-        // N-4), the default font (13, layer 3) and UI sprites (N-20). This
-        // draws the dirt background (24), buttons, borders, icons, labels
-        // and the logo halves. Shade is 1 for sprites, so applying it here
-        // only affects the fading font.
-        let layer = select(select(m - 4, 3, m == 13), m - 20, m >= 20);
+    } else if m == 10 {
+        // Selection box: glColor(0,0,0,.4) on the sides, opaque on the top.
+        return vec4(0.0,0.0,0.0,select(0.4,1.0,in.uv_sd.xy.y>0.5));
+    } else if m == 8 {
+        // Solid fill: the vertex colour with no texture.
+        return vec4(in.tint_hurt.xyz*in.uv_sd.z, 1.0);
+    } else if m == 13 || (m >= 4 && m <= 7) {
+        // Widgets (4-7 map to layer N-4) and the default font (13, layer 3).
+        // Shade is 1 for sprites, so applying it only affects the fading font.
+        let layer = select(m - 4, 3, m == 13);
         color=textureSampleLevel(ui_textures,atlas_sampler,in.uv_sd.xy,layer,0.0);
-        if color.a<0.1 {discard;}
+        if color.a<0.1 { discard; }
         return vec4(color.rgb*in.tint_hurt.xyz*in.uv_sd.z,color.a*in.uv_sd.z);
-    } else { return vec4(1.0); }
-
+    } else if m == 3 {
+        color=sample_skin(in.tile,in.uv_sd.xy);
+        if color.a<0.1 {discard;}
+        color=vec4(color.rgb,1.0);
+    } else if m == 2 {
+        // Beta fills liquid sprites at runtime; raw terrain.png contains placeholders.
+        color=vec4(1.0);
+    }
+    if m < 3 {
+        return vec4(color.rgb*in.lit.xyz,color.a);
+    }
+    return vec4(color.rgb*in.uv_sd.z,color.a);
 }
 
 // Chunk faces in modes 0-2 on tiles with no transparent texels: the same
@@ -511,7 +555,7 @@ fn sample_skin(packed: u32, uv: vec2<f32>) -> vec4<f32> {
     let origin = vec2<u32>((packed>>5u)&63u,(packed>>11u)&63u)*scale;
     let size = vec2<u32>((packed>>17u)&63u,(packed>>23u)&63u)*scale;
     let pixel = clamp(vec2<i32>(floor(uv*vec2<f32>(size))),vec2<i32>(0),vec2<i32>(size)-vec2<i32>(1));
-    return textureLoad(skins,vec2<i32>(origin)+pixel,layer,0);
+    return skin_texel(vec2<i32>(origin)+pixel,layer);
 }
 
 fn sample_tile(tile: u32, uv: vec2<f32>) -> vec4<f32> {
@@ -519,7 +563,10 @@ fn sample_tile(tile: u32, uv: vec2<f32>) -> vec4<f32> {
     let origin = vec2<u32>(tile%16u,tile/16u)*tile_size;
     let pixel = clamp(vec2<i32>(floor(uv*vec2<f32>(tile_size))),
         vec2<i32>(0),vec2<i32>(tile_size)-vec2<i32>(1));
-    return textureLoad(atlas,vec2<i32>(origin)+pixel,0);
+    // Adreno 305 returns black for texelFetch on some textures; sample via sampler.
+    let p = vec2<i32>(origin) + pixel;
+    return textureSampleLevel(atlas, atlas_sampler,
+        (vec2<f32>(p) + vec2(0.5)) / 256.0, 0.0);
 }
 
 fn sample_water_tile(tile: u32, uv: vec2<f32>) -> vec4<f32> {
@@ -532,7 +579,8 @@ fn sample_water_tile(tile: u32, uv: vec2<f32>) -> vec4<f32> {
 fn sample_terrain_atlas(uv: vec2<f32>) -> vec4<f32> {
     let size = vec2<u32>(256u,256u);
     let pixel = clamp(vec2<i32>(floor(uv * vec2<f32>(size))), vec2(0), vec2<i32>(size) - vec2(1));
-    return textureLoad(atlas, pixel, 0);
+    return textureSampleLevel(atlas, atlas_sampler,
+        (vec2<f32>(pixel) + vec2(0.5)) / 256.0, 0.0);
 }
 
 // Sky layers sit just inside the far end of reversed depth, past any terrain
@@ -624,7 +672,7 @@ fn fs_celestial(in: SkyRay) -> @location(0) vec4<f32> {
     if any(abs(hit)>vec2(half_size)) {discard;}
     let uv=select(vec2(0.5-hit.x/40.0,0.5+hit.y/40.0),vec2(0.5)+hit/60.0,sun);
     let layer=select(atmosphere.celestial.y,atmosphere.celestial.x,sun);
-    let texel=textureLoad(ui_textures,vec2<i32>(clamp(floor(uv*f32(256u)),vec2(0.0),vec2<f32>(vec2<u32>(256u,256u))-vec2(1.0))),i32(layer),0);
+    let texel=ui_texel(vec2<i32>(floor(uv*f32(256u))),i32(layer));
     return vec4(texel.rgb,texel.a*atmosphere.stars.z);
 }
 struct SunriseVertex {
@@ -661,12 +709,12 @@ fn vs_clouds(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @loca
 }
 @fragment
 fn fs_clouds(in: SkyVertex) -> @location(0) vec4<f32> {
-    let texel=textureLoad(ui_textures,vec2<i32>(floor(fract(in.uv)*f32(256u))),11,0);
-    let alpha=texel.a*atmosphere.cloud.a;
-    if alpha<0.1 {discard;}
-    let tint=floor(clamp(atmosphere.cloud.rgb*in.shade,vec3(0.0),vec3(1.0))*255.0)/255.0;
-    let fog=fog_amount(in.distance);
-    return vec4(mix(texel.rgb*tint,camera.fog.rgb,fog),alpha);
+    let texel = ui_pixel(fract(in.uv), 11);
+    let alpha = texel.a * atmosphere.cloud.a;
+    if alpha < 0.1 { discard; }
+    let tint = atmosphere.cloud.rgb * in.shade;
+    let fog = fog_amount(in.distance);
+    return vec4(mix(texel.rgb * tint, camera.fog.rgb, fog), alpha);
 }
 
 // Weather geometry is already relative to the view position, independently of
@@ -689,7 +737,7 @@ fn vs_weather(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
 }
 @fragment
 fn fs_weather(in: RainVertex) -> @location(0) vec4<f32> {
-    let texel=textureLoad(ui_textures,vec2<i32>(fract(in.uv)*f32(256u)),in.layer,0);
+    let texel=ui_pixel(fract(in.uv),in.layer);
     let alpha=texel.a*in.alpha;
     if alpha<=0.01 {discard;}
     let fog=fog_amount(in.distance);
@@ -711,5 +759,5 @@ fn sample_sheet(layer: u32, uv: vec2<f32>) -> vec4<f32> {
     }
     let size=vec2<u32>(64u,64u);
     let pixel=clamp(vec2<i32>(floor(uv*vec2<f32>(size))),vec2<i32>(0),vec2<i32>(size)-vec2<i32>(1));
-    return textureLoad(skins,pixel,i32(layer),0);
+    return skin_texel(pixel,i32(layer));
 }

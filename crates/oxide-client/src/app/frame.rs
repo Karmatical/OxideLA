@@ -5,6 +5,14 @@ use super::*;
 impl App {
     /// One frame: advance what animates, hand the renderer this frame's geometry, and draw.
     pub(super) fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        // Keep the renderer's surface in step with the window (Android rotations).
+        if let (Some(window), Some(renderer)) = (&self.window, &mut self.renderer) {
+            let size = window.inner_size();
+            if size.width > 0 && size.height > 0
+                && renderer.size() != (size.width, size.height) {
+                renderer.resize(size.width, size.height);
+            }
+        }
         let now = Instant::now();
         let interval = now.duration_since(self.last_frame);
         let dt = interval.as_secs_f32();

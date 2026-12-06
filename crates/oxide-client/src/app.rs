@@ -179,10 +179,11 @@ impl App {
         let Some(window) = &self.window else {
             return;
         };
-        // Touch play in the browser has no pointer to lock.
-        #[cfg(target_arch = "wasm32")]
+        // Touch play has no pointer to lock: the browser and Android report taps
+        // as touches, and neither has a mouse cursor to grab.
+        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         let touch = self.touch.active;
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         let touch = false;
         let result = if touch {
             Ok(())

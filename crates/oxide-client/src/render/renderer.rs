@@ -1086,6 +1086,10 @@ impl Renderer {
     pub fn legacy_prism_final_active(&self) -> bool {
         self.prism_final.is_some()
     }
+    /// The surface size the renderer currently draws at.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
