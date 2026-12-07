@@ -3,92 +3,42 @@
 </p>
 
 ##
-A native Rust client for **Minecraft Beta 1.7.3**, that aims to look and play like the original, with some QoL improvements.
+**OxideLA** is a fork of the Oxide Client for Beta 1.7.3 aiming at older legacy android devices (specially android 4) 
 
-<p align="center">
-  <img src="docs/images/main-menu.png" alt="The main menu" width="1040">
-  <br>
-  <img src="docs/images/gameplay.png" alt="In-game" width="1040">
-  <br>
-  <img src="docs/images/gameplay-beta-11_02.png" alt="In-game" width="1040">
-</p>
+> [!NOTE]
+> OxideLA as of its currently state is very unstable, and has only been tested on a Android 4 device so far.
 
-## Features
+## Development (Linux)
 
-- **Multiplayer** on Beta 1.7.3, 1.1_02 & Alpha 1.2.6 servers, with a server browser, saved servers
-  and optional [auto login](docs/AUTO_LOGIN.md).
-- **Singleplayer** with Beta world generation, mobs, redstone, pistons, the
-  Nether and McRegion saves. Java Beta worlds can be
-  [imported](docs/SINGLEPLAYER.md#java-beta-world-imports).
-- **Built-in mods:** Rei's Minimap, HowManyItems and SinglePlayerCommands
-  ([details](docs/HOWMANYITEMS_AND_SPC.md)).
-- **Texture packs**, including HD packs ([details](docs/TEXTURE_PACKS.md)).
-- **Skins and cloaks**, including slim (Alex) skins.
-- **Performance options**, zoom, FOV and brightness sliders, and an F3
-  performance panel ([details](docs/PERFORMANCE.md)).
-- **Windows, Linux and macOS** on DirectX 12, Vulkan, Metal or OpenGL, plus a
-  [web build](docs/WEB.md) with touch controls.
+### For testing in a physical device
 
-## Download
+Setup:
+1. Clone this repository in your IDE
+2. Install **Android Debug Bridge (ADB)**
+3. Connect your mobile device through a **USB Port** in your computer
+4. Enable **Developer Mode** in your mobile device configuration
+5. Then, enable **USB Debugging**
+6. Start the **ADB** Server by running `adb start-server`
+7. Check if your device is infact connected using `adb devices`. This should output a list of connected devices.
+8. Generate a debug keystore
+   ```bash
+   keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+   ```
 
-Ready-made builds for Windows, Linux and macOS are on the
-[releases page](https://github.com/OldSchoolMinecraft/Oxide/releases).
-
-## Build from source
-
-You need a current stable [Rust toolchain](https://rustup.rs). See
-[setup](docs/SETUP.md) for the per-platform requirements.
-
-```bash
-cargo run --release --locked -p oxide-client
-```
-
-This opens the main menu. Useful options:
-
-| Option | What it does |
-| --- | --- |
-| `--username Name` | Sets your player name (default `Oxide_Explorer`) |
-| `--server host:port` | Joins a server directly |
-| `--graphics-backend vulkan` | Picks `auto`, `vulkan`, `dx12`, `opengl` or `metal` |
-| `--assets path` | Uses textures from a Beta game folder, JAR or ZIP |
-| `--sounds path` | Uses sounds from a legacy `resources` folder |
-| `--mute` | Turns sound off |
-
-Textures are built in. Sounds and music are not included in the source tree;
-the client looks for them in your existing Minecraft installation.
-
-## Controls
-
-| Key | Action |
-| --- | --- |
-| WASD, Space, Shift | Move, jump, sneak |
-| Left / right mouse | Mine or attack / place or use |
-| 1–9, mouse wheel | Select hotbar slot |
-| E, Q | Inventory, drop item |
-| T, / | Chat, command |
-| Left Ctrl | Zoom |
-| M, X, C | Minimap settings, large map, add waypoint |
-| O, R, U | Item list, recipes, uses (in a container) |
-| F1, F2, F3, F5 | Hide HUD, screenshot, debug screen, camera view |
-
-Keys can be changed under **Options > Controls**. Game controllers work too
-([layout](docs/CONTROLS_AND_OXIDE_SETTINGS.md#game-controllers)).
-
-## Documentation
-
-- [Architecture](docs/ARCHITECTURE.md): how the source is laid out
-- [Setup](docs/SETUP.md): building and development tools
-- [Beta compatibility](docs/BETA_COMPATIBILITY.md): what matches Beta 1.7.3 and what doesn't
-- [Releasing](docs/RELEASING.md): building release packages
-- More notes on specific features are in [`docs/`](docs)
-
-## Development checks
-
-```bash
-cargo fmt -p oxide-client -- --check
-cargo test --locked --workspace --all-targets
-cargo clippy --locked -p oxide-client --all-targets --no-deps -- -D warnings
-```
+Now for every build and test:
+1. Build the project
+2. Open terminal in the directory `(PROJECT ROOT)/target/android/`
+3. Inside this folder, check for the existence of `oxide-client.apk`, shouldn't this be case, redo the build
+4. Run this sequence of commands to produce a valid apk (or else ADB will fail at the install process due to invalid certificates):
+  ```bash
+     # Update the build-tools version to match your local Android SDK installation
+     TOOLS_DIR="\({ANDROID_HOME:-\)HOME/Android/Sdk}/build-tools/36.0.0"
+  
+     "\$TOOLS_DIR/zipalign" -p -f -v 4 oxide-client.apk oxide-client-aligned.apk && \
+     "\$TOOLS_DIR/apksigner" sign --ks debug.keystore --ks-pass pass:android --out oxide-client-signed.apk oxide-client-aligned.apk && \
+     adb install -r oxide-client-signed.apk
+  ```
+5. If everything works, it will perform a sucessful verification, push and your device will have a new application installed.
 
 ## Credits
 

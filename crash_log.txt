@@ -1,0 +1,89 @@
+--------- beginning of /dev/log/main
+D/AndroidRuntime(22397): 
+D/AndroidRuntime(22397): >>>>>> AndroidRuntime START com.android.internal.os.RuntimeInit <<<<<<
+D/AndroidRuntime(22397): CheckJNI is OFF
+D/dalvikvm(22397): Trying to load lib libjavacore.so 0x0
+D/dalvikvm(22397): Added shared lib libjavacore.so 0x0
+D/dalvikvm(22397): Trying to load lib libnativehelper.so 0x0
+D/dalvikvm(22397): Added shared lib libnativehelper.so 0x0
+D/dalvikvm(22397): No JNI_OnLoad found in libnativehelper.so 0x0, skipping init
+D/dalvikvm(22397): Note: class Landroid/app/ActivityManagerNative; has 181 unimplemented (abstract) methods
+D/WifiStateMachine( 1111): handleMessage: E msg.what=151572
+D/WifiStateMachine( 1111): processMsg: ConnectedState
+D/WifiStateMachine( 1111): processMsg: L2ConnectedState
+D/WifiStateMachine( 1111): handleMessage: X
+E/memtrack(22397): Couldn't load memtrack module (No such file or directory)
+E/android.os.Debug(22397): failed to load memtrack module: -2
+D/AndroidRuntime(22397): Calling main entry com.android.commands.monkey.Monkey
+--------- beginning of /dev/log/system
+W/BroadcastQueue( 1111): Skipping deliver [background] BroadcastRecord{42e1ca28 u-1 android.net.conn.CONNECTIVITY_CHANGE} to ReceiverList{42916068 22397 (unknown name)/2000/u-1 remote:4222e150}: process crashing
+I/ActivityManager( 1111): START u0 {act=android.intent.action.MAIN cat=[android.intent.category.LAUNCHER] flg=0x10200000 cmp=com.oxide.client/android.app.NativeActivity} from pid 22397
+I/SFPerfTracer(  311):      triggers: (rate: 0:0) (0 sw vsyncs) (0 skipped) (0:2993 vsyncs) (1:13465)
+W/ContextImpl( 1347): Calling a method in the system process without a qualified user: android.app.ContextImpl.sendBroadcast:1252 android.content.ContextWrapper.sendBroadcast:365 com.motorola.motocare.util.TriggerHelper$TriggerBuilder.send:76 com.motorola.motocare.internal.frameworkevents.PauseResumeTrigger.handleFrameworkEvent:53 com.motorola.motocare.internal.frameworkevents.FwEventMonitor$FrameworkListener.processFrameworkEvent:114 
+W/ContextImpl( 1347): Calling a method in the system process without a qualified user: android.app.ContextImpl.sendBroadcast:1252 android.content.ContextWrapper.sendBroadcast:365 com.motorola.motocare.util.TriggerHelper$TriggerBuilder.send:76 com.motorola.motocare.internal.frameworkevents.PauseResumeTrigger.handleFrameworkEvent:53 com.motorola.motocare.internal.frameworkevents.FwEventMonitor$FrameworkListener.processFrameworkEvent:114 
+W/Settings( 4423): Setting data_roaming has moved from android.provider.Settings.Secure to android.provider.Settings.Global.
+D/Sensors ( 1111): AccelerationSensor: Set Sensors state 0x1
+D/Sensors ( 1111): AccelerationSensor: set delay 200
+W/ContextImpl( 1347): Calling a method in the system process without a qualified user: android.app.ContextImpl.sendBroadcast:1252 android.content.ContextWrapper.sendBroadcast:365 com.motorola.motocare.internal.settings.SettingsTrigger$1.onChange:395 android.database.ContentObserver.onChange:129 android.database.ContentObserver$NotificationRunnable.run:180 
+W/ContextImpl( 1347): Calling a method in the system process without a qualified user: android.app.ContextImpl.sendBroadcast:1252 android.content.ContextWrapper.sendBroadcast:365 com.motorola.motocare.internal.settings.SettingsTrigger$1.onChange:395 android.database.ContentObserver.onChange:129 android.database.ContentObserver$NotificationRunnable.run:180 
+I/android-activity(22118): Creating: Activity = 0x1d40046e, saved state size = 0
+W/android-activity(22118): Warning: failed to dlopen self, looking for symbol android_on_create: dlopen(libmain.so) failed: dlopen failed: invalid flags to dlopen: 4
+W/Settings( 4423): Setting data_roaming has moved from android.provider.Settings.Secure to android.provider.Settings.Global.
+W/ContextImpl( 1347): Calling a method in the system process without a qualified user: android.app.ContextImpl.sendBroadcast:1252 android.content.ContextWrapper.sendBroadcast:365 com.motorola.motocare.internal.settings.SettingsTrigger$1.onChange:395 android.database.ContentObserver.onChange:129 android.database.ContentObserver$NotificationRunnable.run:180 
+W/ContextImpl( 1347): Calling a method in the system process without a qualified user: android.app.ContextImpl.sendBroadcast:1252 android.content.ContextWrapper.sendBroadcast:365 com.motorola.motocare.internal.settings.SettingsTrigger$1.onChange:395 android.database.ContentObserver.onChange:129 android.database.ContentObserver$NotificationRunnable.run:180 
+D/Sensors ( 1111): AccelerationSensor: Set Sensors state 0x3
+D/Sensors ( 1111): AccelerationSensor: set delay 200
+D/Sensors ( 1111): AccelerationSensor: set delay 200
+I/AndroidRuntime(22397): VM exiting with result code 0.
+D/Checkin ( 2315): publish the event [tag = MOT_DEVICE_STATS_L1 event name = SettingLogs]
+D/Checkin ( 2315): publish the event [tag = MOT_DEVICE_STATS_L1 event name = SettingLogs]
+D/Checkin ( 2315): publish the event [tag = MOT_DEVICE_STATS_L1 event name = SettingLogs]
+D/Checkin ( 2315): publish the event [tag = MOT_DEVICE_STATS_L1 event name = SettingLogs]
+I/RustStdoutStderr(22118): Textures: embedded Beta 1.7.3 textures (256x256)
+I/RustStdoutStderr(22118): 0 chunks, 0 visible faces, 0 triangles; ready in 0.55s.
+I/RustStdoutStderr(22118): WASD: move; Space: jump; Shift: sneak; 1-9/wheel: hotbar; Q: drop; E: inventory; T or /: chat; Esc: pause; F2: screenshot; R: permitted flight; Tab+wheel: flight speed.
+D/dalvikvm(22118): threadid=10: thread exiting, not yet detached (count=0)
+D/WifiStateMachine( 1111): handleMessage: E msg.what=151572
+D/WifiStateMachine( 1111): processMsg: ConnectedState
+D/WifiStateMachine( 1111): processMsg: L2ConnectedState
+D/WifiStateMachine( 1111): handleMessage: X
+I/WindowManager( 1111): Screenshot max retries 4 of Token{42864610 ActivityRecord{41f9d958 u0 com.oxide.client/android.app.NativeActivity t33 f}} appWin=Window{429d5070 u0 Starting com.oxide.client} drawState=4
+W/WindowManager( 1111): Screenshot failure taking screenshot for (720x1280) to layer 21010
+W/ContextImpl( 1347): Calling a method in the system process without a qualified user: android.app.ContextImpl.sendBroadcast:1252 android.content.ContextWrapper.sendBroadcast:365 com.motorola.motocare.util.TriggerHelper$TriggerBuilder.send:76 com.motorola.motocare.internal.frameworkevents.PauseResumeTrigger.handleFrameworkEvent:53 com.motorola.motocare.internal.frameworkevents.FwEventMonitor$FrameworkListener.processFrameworkEvent:114 
+W/ContextImpl( 1347): Calling a method in the system process without a qualified user: android.app.ContextImpl.sendBroadcast:1252 android.content.ContextWrapper.sendBroadcast:365 com.motorola.motocare.util.TriggerHelper$TriggerBuilder.send:76 com.motorola.motocare.internal.frameworkevents.PauseResumeTrigger.handleFrameworkEvent:53 com.motorola.motocare.internal.frameworkevents.FwEventMonitor$FrameworkListener.processFrameworkEvent:114 
+I/LaunchCheckinHandler( 1111): Displayed com.oxide.client/android.app.NativeActivity,wp,ca,1025
+W/InputMethodManagerService( 1111): Window already focused, ignoring focus gain of: com.android.internal.view.IInputMethodClient$Stub$Proxy@4294ea98 attribute=null, token = android.os.BinderProxy@429322f0
+D/dalvikvm(12174): GC_CONCURRENT freed 1858K, 30% free 12202K/17328K, paused 3ms+14ms, total 74ms
+I/SBar.MSimNetwCntrl( 1186): updateTelephonySignalStrength[1]:  No service
+D/SBar.MSimNetwCntrl( 1186): updateDataIcon[1]: subscription=1
+D/SBar.MSimNetwCntrl( 1186): updateDataIcon[1]: dataSub=1
+D/SBar.MSimNetwCntrl( 1186): updateDataIcon[1]: SimState=ABSENT
+I/SBar.MSimNetwCntrl( 1186): notifySignalsChangedCallbacks[1]: isEmergencyOnly(1)=false enabled=true sim=zz_moto_ic_qs_signal_no_sim_wide="(empty)" signal=zz_moto_ic_qs_signal_no_signal_wide="" roaming=(none)="Sem serviço."
+I/SBar.MSimNetwCntrl( 1186):  type=(none)="Nenhum dado." activity=(none)="(empty)"
+I/SBar.MSimNetwCntrl( 1186):  slot=2="2" network="Sem serviço."
+D/WifiStateMachine( 1111): handleMessage: E msg.what=151572
+D/WifiStateMachine( 1111): processMsg: ConnectedState
+D/WifiStateMachine( 1111): processMsg: L2ConnectedState
+I/SBar.MSimNetwCntrl( 1186): onReceive: WifiManager.RSSI_CHANGED_ACTION Received
+I/SBar.MSimNetwCntrl( 1186): updateTelephonySignalStrength[0]:  No service
+D/SBar.MSimNetwCntrl( 1186): updateDataNetType[0]: subscription0 is not DDS(=subscription1)!
+D/SBar.MSimNetwCntrl( 1186): updateDataIcon[0]: subscription=0
+D/SBar.MSimNetwCntrl( 1186): updateDataIcon[0]: dataSub=1
+D/SBar.MSimNetwCntrl( 1186): updateDataIcon[0]: subscription=0 is not DDS.  Clear the mMSimDataConnected Flag and return
+I/SBar.MSimNetwCntrl( 1186): notifySignalsChangedCallbacks[0]: isEmergencyOnly(0)=true mobileEnabled=false sim=zz_moto_ic_qs_signal_no_sim_wide="(empty)" signal=zz_moto_ic_qs_signal_no_signal_wide="" roaming=(none)=""
+I/SBar.MSimNetwCntrl( 1186):  type=(none)="Nenhum dado." activity=(none)="(empty)"
+I/SBar.MSimNetwCntrl( 1186):  slot=1="1" network="Ligações de emergência"
+D/WifiStateMachine( 1111): handleMessage: X
+I/SBar.MSimNetwCntrl( 1186): refreshSignalCluster[0]: wifi: mWifiConnected=true Wifi=zz_moto_stat_sys_wifi_signal_4_fully_wide Activity=zz_moto_stat_sys_wifi_in_wide in=false out=false Accessibility="Sinal Wi-Fi cheio."
+I/SBar.MSimNetwCntrl( 1186): updateTelephonySignalStrength[1]:  No service
+D/SBar.MSimNetwCntrl( 1186): updateDataIcon[1]: subscription=1
+D/SBar.MSimNetwCntrl( 1186): updateDataIcon[1]: dataSub=1
+D/SBar.MSimNetwCntrl( 1186): updateDataIcon[1]: SimState=ABSENT
+I/SBar.MSimNetwCntrl( 1186): notifySignalsChangedCallbacks[1]: isEmergencyOnly(1)=false enabled=true sim=zz_moto_ic_qs_signal_no_sim_wide="(empty)" signal=zz_moto_ic_qs_signal_no_signal_wide="" roaming=(none)="Sem serviço."
+I/SBar.MSimNetwCntrl( 1186):  type=(none)="Nenhum dado." activity=(none)="(empty)"
+I/SBar.MSimNetwCntrl( 1186):  slot=2="2" network="Sem serviço."
+I/SBar.MSimNetwCntrl( 1186): refreshSignalCluster[1]: wifi: mWifiConnected=true Wifi=zz_moto_stat_sys_wifi_signal_4_fully_wide Activity=zz_moto_stat_sys_wifi_in_wide in=false out=false Accessibility="Sinal Wi-Fi cheio."
+D/WifiStateMachine( 1111): handleMessage: E msg.what=131155
+D/WifiStateMachine( 1111): processMsg: ConnectedState
+D/WifiStateMachine( 1111): processMsg: L2ConnectedState
+D/WifiStateMachine( 1111): handleMessage: X

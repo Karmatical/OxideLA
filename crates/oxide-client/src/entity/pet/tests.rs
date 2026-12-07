@@ -1,0 +1,634 @@
+use super::*;
+use crate::{block, chunk::Chunk};
+
+/// Grass at height 0 across the nine chunks about the origin, so feet stand at 1.
+fn flat() -> Terrain {
+    let mut terrain = Terrain::empty();
+    for cx in -1..=1 {
+        for cz in -1..=1 {
+            let mut chunk = Chunk::new();
+            for x in 0..16 {
+                for z in 0..16 {
+                    Arc::make_mut(&mut chunk).set_block(
+                        IVec3::new(cx * 16 + x, 0, cz * 16 + z),
+                        block::GRASS,
+                        0,
+                    );
+                }
+            }
+            terrain.chunks.insert((cx, cz), chunk);
+        }
+    }
+    terrain
+}
+
+fn set(terrain: &mut Terrain, position: IVec3, id: u8) {
+    let key = (position.x.div_euclid(16), position.z.div_euclid(16));
+    Arc::make_mut(terrain.chunks.get_mut(&key).unwrap()).set_block(position, id, 0);
+}
+
+fn owner(x: f64, z: f64) -> Owner {
+    Owner {
+        feet: DVec3::new(x, 1., z),
+        sneaking: false,
+    }
+}
+
+const CAT_PET: Pet = Pet::Cat(Coat::Tabby);
+
+/// Runs `ticks` ticks from `start`, a frame a tick, and returns when the last one was.
+fn run(
+    companion: &mut Companion,
+    owner: Owner,
+    terrain: &Terrain,
+    start: Instant,
+    ticks: u32,
+) -> Instant {
+    let mut now = start;
+    for _ in 0..ticks {
+        now += TICK;
+        companion.update(CAT_PET, false, Some(owner), Some(terrain), now);
+    }
+    now
+}
+
+fn position(companion: &Companion) -> DVec3 {
+    companion
+        .body
+        .as_ref()
+        .expect("a pet in the world")
+        .position
+}
+
+#[test]
+fn options_keep_the_pet_by_name() {
+    let mut pet = Pet::None;
+    let mut seen = Vec::new();
+    for _ in 0..Pet::CYCLE.len() {
+        assert_eq!(Pet::from_key(pet.key()), pet);
+        seen.push(pet);
+        pet = pet.next();
+    }
+    assert_eq!(pet, Pet::None, "the button comes back round to OFF");
+    for coat in Coat::ALL {
+        assert!(seen.contains(&Pet::Cat(coat)), "{coat:?} can be chosen");
+        assert_eq!(Coat::from_index(coat as u8), coat);
+    }
+    assert_eq!(Pet::from_key("a pet of a later version"), Pet::None);
+}
+
+#[test]
+fn names_take_their_colors_from_ampersands() {
+    assert_eq!(name_text("Tom"), "Tom");
+    assert_eq!(name_text("&6Sir &bTom&r!"), "\u{a7}6Sir \u{a7}bTom\u{a7}f!");
+    // Capital codes too; an ampersand before anything else is itself.
+    assert_eq!(name_text("&CTom & Jerry &x &"), "\u{a7}cTom & Jerry &x &");
+    // A section sign cannot be typed in, and a name is no longer than the limit.
+    assert_eq!(
+        name_text(
+            "  T\u{a7}aom
+ "
+        ),
+        "Taom"
+    );
+    assert_eq!(clean_name(&"&a".repeat(40)).chars().count(), NAME_LENGTH);
+    assert_eq!(name_text(""), "");
+}
+
+#[test]
+fn farm_animals_are_pets_too() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    for (pet, mob) in [
+        (Pet::Pig, 90),
+        (Pet::Sheep, 91),
+        (Pet::Cow, 92),
+        (Pet::Chicken, 93),
+    ] {
+        assert_eq!(Pet::from_key(pet.key()), pet);
+        let mut companion = Companion::default();
+        let mut now = Instant::now();
+        for _ in 0..SIT_AFTER + 5 {
+            now += TICK;
+            companion.update(pet, false, Some(here), Some(&terrain), now);
+        }
+        let entity = &companion.entities.tracked[&ID];
+        assert!(matches!(entity.kind, Kind::Mob(id) if id == mob));
+        // Only a cat sits, and a sheep keeps its white wool.
+        assert_eq!((entity.byte(16), entity.byte(12)), (0, 0), "{pet:?}");
+        let (grown, height) = mesh(&companion, now);
+        assert!(!grown.vertices.is_empty());
+        // It comes after its owner as the cat does.
+        let away = owner(9.5, 0.5);
+        for _ in 0..150 {
+            now += TICK;
+            companion.update(pet, false, Some(away), Some(&terrain), now);
+        }
+        assert!(position(&companion).distance(away.feet) <= FOLLOW_TO + 0.1);
+        assert_eq!(companion.entities.tracked[&ID].byte(0), 0);
+
+        // Young, it is lower, and its name hangs lower with it.
+        for _ in 0..3 {
+            now += TICK;
+            companion.update(pet, true, Some(away), Some(&terrain), now);
+        }
+        assert_eq!(companion.entities.tracked[&ID].byte(12), 1);
+        let (young, small) = mesh(&companion, now);
+        assert_eq!(young.vertices.len(), grown.vertices.len());
+        assert!(small < height * 0.9, "{pet:?}: {small} {height}");
+        assert!(pet.name_height(true) < pet.name_height(false));
+        assert!(
+            pet.name_height(true) > small,
+            "{pet:?}: {small} {height} {}",
+            pet.name_height(true)
+        );
+
+        // Another choice is another animal where this one stood.
+        let stood = position(&companion);
+        now += TICK;
+        companion.update(CAT_PET, false, Some(away), Some(&terrain), now);
+        assert!(matches!(
+            companion.entities.tracked[&ID].kind,
+            Kind::Mob(CAT)
+        ));
+        assert!(position(&companion).distance(stood) < 0.5);
+    }
+}
+
+/// How far to the side of its owner a pet is.
+fn beside(position: DVec3, owner: Owner) -> f64 {
+    (position.x - owner.feet.x).hypot(position.z - owner.feet.z)
+}
+
+#[test]
+fn a_flying_pet_keeps_off_its_owners_head() {
+    let terrain = flat();
+    for pet in [Pet::Ghast, Pet::Phyg, Pet::FlyingCow] {
+        let mut companion = Companion::default();
+        let mut now = Instant::now();
+        let mut nearest = f64::MAX;
+        // The owner stands, runs off, stops dead, walks straight back at it, and stops again:
+        // all the while it stays out to their side.
+        let mut owner = owner(0.5, 0.5);
+        for tick in 0..900 {
+            match tick {
+                100..=160 => owner.feet.x += 0.3,
+                400..=480 => {
+                    // Toward wherever the pet is, at a walk.
+                    let to = position(&companion) - owner.feet;
+                    owner.feet += DVec3::new(to.x, 0., to.z).normalize_or_zero() * 0.2;
+                }
+                _ => {}
+            }
+            now += TICK;
+            companion.update(pet, false, Some(owner), Some(&terrain), now);
+            nearest = nearest.min(beside(position(&companion), owner));
+        }
+        assert!(nearest > 0.95, "{pet:?} came within {nearest} of its owner");
+        let rest = position(&companion);
+        assert!((beside(rest, owner) - KEEP).abs() < 0.3, "{pet:?}: {rest}");
+        assert!(
+            (rest.y - owner.feet.y - HOVER).abs() <= BOB + 0.1,
+            "{pet:?}"
+        );
+    }
+}
+
+#[test]
+fn the_aethers_animals_are_pets() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    for (pet, mob, boxes) in [
+        // A pig or a cow, and four halves of wings.
+        (Pet::Phyg, PHYG, 6 + 4),
+        (Pet::FlyingCow, FLYING_COW, 9 + 4),
+        // A sheep and its wool.
+        (Pet::Sheepuff, SHEEPUFF, 6 + 6),
+        (Pet::Aerbunny, AERBUNNY, 12),
+    ] {
+        assert_eq!(Pet::from_key(pet.key()), pet);
+        let mut companion = Companion::default();
+        let mut now = Instant::now();
+        for _ in 0..60 {
+            now += TICK;
+            companion.update(pet, false, Some(here), Some(&terrain), now);
+        }
+        let entity = &companion.entities.tracked[&ID];
+        assert!(matches!(entity.kind, Kind::Mob(id) if id == mob));
+        let (model, height) = mesh(&companion, now);
+        assert_eq!(model.vertices.len(), boxes * 24, "{pet:?}");
+        // Each is drawn from layers of its own, not from Beta's skins.
+        assert!(
+            model
+                .vertices
+                .iter()
+                .all(|v| v.mode == 15. && v.tile >= crate::emote::model::layers::FIRST)
+        );
+        let flies = position(&companion).y > 1.5;
+        assert_eq!(flies, pet.flies(), "{pet:?}");
+        assert!(pet.name_height(false) > height - position(&companion).y as f32 + 1.);
+    }
+    // The two that fly are mini: narrower than the pig is long, wings and all.
+    assert!(Pet::Phyg.size(false).1 < Pet::Pig.size(false).1);
+    // The sheepuff and the aerbunny float down, as the chicken does.
+    assert!(Pet::Sheepuff.floats() && Pet::Aerbunny.floats() && !Pet::Pig.floats());
+    // Each has a sheet, plain when the mod's own is not there.
+    let sheets = Sheet::ALL.map(sheet);
+    assert!(sheets.iter().all(|s| s.pixels.dimensions() == (64, 64)));
+    assert_ne!(sheets[0].key, sheets[1].key);
+}
+
+#[test]
+fn a_mini_ghast_flies_beside_its_owner() {
+    let mut terrain = flat();
+    let here = owner(0.5, 0.5);
+    assert_eq!(Pet::from_key(Pet::Ghast.key()), Pet::Ghast);
+    let fly = |companion: &mut Companion, owner: Owner, terrain: &Terrain, from, ticks| {
+        let mut now = from;
+        for _ in 0..ticks {
+            now += TICK;
+            companion.update(Pet::Ghast, false, Some(owner), Some(terrain), now);
+        }
+        now
+    };
+    let mut companion = Companion::default();
+    let now = fly(&mut companion, here, &terrain, Instant::now(), 100);
+    let entity = &companion.entities.tracked[&ID];
+    assert!(matches!(entity.kind, Kind::Mob(MINI_GHAST)));
+    // It hangs in the air beside its owner's shoulder, bobbing, and never lands.
+    let hovering = position(&companion);
+    let level = here.feet.y + HOVER;
+    assert!((hovering.y - level).abs() <= BOB + 0.1, "{hovering}");
+    assert!((beside(hovering, here) - KEEP).abs() < 0.3, "{hovering}");
+    let now = fly(&mut companion, here, &terrain, now, 16);
+    assert_ne!(position(&companion).y, hovering.y, "it bobs");
+
+    // It is small: Beta's ghast is four and a half blocks across, this well under one.
+    let (model, _) = mesh(&companion, now);
+    let (low, high) = model
+        .vertices
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(l, h), v| {
+            (l.min(v.position[0]), h.max(v.position[0]))
+        });
+    assert!(high - low < 1., "{low} {high}");
+    assert_eq!(model.vertices.len(), 10 * 24, "a body and nine tentacles");
+
+    // The owner goes off behind a wall three high: it flies after them, over it.
+    for z in -6..7 {
+        for y in 1..4 {
+            set(&mut terrain, IVec3::new(5, y, z), block::GRASS);
+        }
+    }
+    let away = owner(10.5, 0.5);
+    let now = fly(&mut companion, away, &terrain, now, 200);
+    let reached = position(&companion);
+    assert!(
+        reached.distance(away.feet + DVec3::Y * HOVER) < 2.6,
+        "{reached}"
+    );
+    assert!((reached.y - level).abs() <= BOB + 0.2, "{reached}");
+
+    // An owner high in the air has it beside them all the same.
+    let above = Owner {
+        feet: DVec3::new(-10.5, 40., 0.5),
+        sneaking: false,
+    };
+    fly(&mut companion, above, &terrain, now, 3);
+    assert!(position(&companion).distance(above.feet) < 4.);
+}
+
+#[test]
+fn a_chicken_flutters_down() {
+    let terrain = flat();
+    let fall = |pet| {
+        let mut body = Body::new(DVec3::new(0.5, 12., 0.5), owner(0.5, 0.5));
+        body.grounded = false;
+        let mut ticks = 0;
+        while !body.grounded && ticks < 400 {
+            body.tick(pet, false, owner(0.5, 0.5), &terrain);
+            ticks += 1;
+        }
+        assert_eq!(body.position.y, 1.);
+        ticks
+    };
+    assert!(fall(Pet::Chicken) > fall(Pet::Pig) * 2);
+}
+
+#[test]
+fn the_older_cats_are_looked_for_first() {
+    for name in ["1.2.5", "1.6.4", "1.13", "1.13.2"] {
+        assert!(classic_version(name), "{name}");
+    }
+    for name in [
+        "b1.7.3",
+        "1.1",
+        "1.14.4",
+        "1.21.5",
+        "25w18a",
+        "fabric-loader-0.19.3-26.1.2",
+    ] {
+        assert!(!classic_version(name), "{name}");
+    }
+}
+
+#[test]
+fn every_coat_has_a_texture_of_its_own() {
+    let textures = Coat::ALL.map(texture);
+    for (i, a) in textures.iter().enumerate() {
+        assert_eq!(a.pixels.dimensions(), (64, 64));
+        // The face is opaque and has eyes unlike the fur about them.
+        assert_eq!(a.pixels.get_pixel(7, 12)[3], 255);
+        assert_ne!(a.pixels.get_pixel(5, 12), a.pixels.get_pixel(7, 12));
+        for b in &textures[i + 1..] {
+            assert_ne!(a.key, b.key);
+        }
+    }
+}
+
+#[test]
+fn textures_come_out_of_a_jar() -> Result<()> {
+    use std::io::Write;
+    let root = std::env::temp_dir().join(format!("oxide-pet-import-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root)?;
+    let png = |width, height| {
+        let mut bytes = Vec::new();
+        image::RgbaImage::from_pixel(width, height, image::Rgba([9, 8, 7, 255]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        bytes
+    };
+    let jar = root.join("game.jar");
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&jar)?);
+    let options = zip::write::SimpleFileOptions::default();
+    for (name, bytes) in [
+        // Release 1.6's place, the one before it, and a sheet that is no cat's.
+        (
+            "assets/minecraft/textures/entity/cat/black.png",
+            png(64, 32),
+        ),
+        ("mob/ozelot.png", png(128, 64)),
+        ("assets/minecraft/textures/entity/cat/red.png", png(64, 64)),
+        ("terrain.png", png(16, 16)),
+        // The Aether mod's ZIP keeps its own under Jar; one of them here is no sheet.
+        ("Jar/aether/mobs/aerbunny.png", png(64, 32)),
+        ("Jar/aether/mobs/Mob_FlyingPigWings.png", png(64, 32)),
+        ("Jar/aether/mobs/sheepuff.png", png(128, 128)),
+    ] {
+        writer.start_file(name, options)?;
+        writer.write_all(&bytes)?;
+    }
+    writer.finish()?;
+    let pets = root.join("pets");
+    let folder = pets.join("cat");
+    assert_eq!(import_into(&jar, &pets)?, 4);
+    assert!(pets.join("aether/aerbunny.png").is_file());
+    assert!(pets.join("aether/Mob_FlyingPigWings.png").is_file());
+    assert!(!pets.join("aether/sheepuff.png").exists());
+    assert_eq!(std::fs::read(folder.join("black.png"))?, png(64, 32));
+    assert!(folder.join("ocelot.png").is_file());
+    assert!(!folder.join("red.png").exists());
+    assert!(wide_texture(&png(64, 64)).is_err());
+
+    // A Beta jar has no cats, and something that is no archive says so.
+    let beta = root.join("beta.jar");
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&beta)?);
+    writer.start_file("terrain.png", options)?;
+    writer.write_all(&png(16, 16))?;
+    writer.finish()?;
+    assert!(import_into(&beta, &pets).is_err());
+    assert!(import_into(&folder.join("black.png"), &pets).is_err());
+    std::fs::remove_dir_all(&root)?;
+    Ok(())
+}
+
+#[test]
+fn appears_beside_its_owner_and_comes_after_them() {
+    let terrain = flat();
+    let mut companion = Companion::default();
+    let start = Instant::now();
+    let now = run(&mut companion, owner(0.5, 0.5), &terrain, start, 1);
+    let first = position(&companion);
+    assert_eq!(first.y, 1.);
+    assert!(first.distance(DVec3::new(0.5, 1., 0.5)) < 1.5, "{first}");
+    let entity = &companion.entities.tracked[&ID];
+    assert!(matches!(entity.kind, Kind::Mob(CAT)));
+    assert_eq!(entity.byte(18), Coat::Tabby as u8);
+    assert_eq!(entity.byte(16), 4, "tamed, on its feet");
+    assert_eq!(entity.byte(12), 0);
+
+    // The owner walks off eight blocks: it runs after them, then walks, then stops near.
+    let away = owner(8.5, 0.5);
+    let now = run(&mut companion, away, &terrain, now, 4);
+    assert_eq!(companion.entities.tracked[&ID].byte(0), 8, "it sprints");
+    let now = run(&mut companion, away, &terrain, now, 120);
+    let near = position(&companion);
+    let distance = near.distance(away.feet);
+    assert!(distance <= FOLLOW_TO + 0.1 && distance > 0.5, "{distance}");
+    assert_eq!(near.y, 1.);
+    assert_eq!(companion.entities.tracked[&ID].byte(0), 0);
+    // The entity that draws it has caught up with it.
+    let (drawn, _) = companion.entities.tracked[&ID].transform(now);
+    assert!(drawn.distance(near) < 0.05, "{drawn} {near}");
+}
+
+#[test]
+fn creeps_beside_a_sneaking_owner() {
+    let terrain = flat();
+    let mut companion = Companion::default();
+    let now = run(&mut companion, owner(0.5, 0.5), &terrain, Instant::now(), 1);
+    let sneaking = Owner {
+        sneaking: true,
+        ..owner(5.5, 0.5)
+    };
+    run(&mut companion, sneaking, &terrain, now, 3);
+    assert_eq!(companion.entities.tracked[&ID].byte(0), 2);
+}
+
+#[test]
+fn sits_while_its_owner_stays() {
+    let terrain = flat();
+    let mut companion = Companion::default();
+    let here = owner(0.5, 0.5);
+    let now = run(&mut companion, here, &terrain, Instant::now(), SIT_AFTER);
+    assert_eq!(companion.entities.tracked[&ID].byte(16) & 1, 0);
+    let now = run(&mut companion, here, &terrain, now, 3);
+    assert_eq!(companion.entities.tracked[&ID].byte(16), 5, "sitting");
+    let seat = position(&companion);
+    run(&mut companion, owner(6.5, 0.5), &terrain, now, 2);
+    assert_eq!(companion.entities.tracked[&ID].byte(16), 4, "up again");
+    assert!(position(&companion).x > seat.x);
+}
+
+#[test]
+fn appears_beside_an_owner_who_left_it_behind() {
+    let terrain = flat();
+    let mut companion = Companion::default();
+    let now = run(
+        &mut companion,
+        owner(-10.5, 0.5),
+        &terrain,
+        Instant::now(),
+        1,
+    );
+    let far = owner(10.5, 0.5);
+    let now = run(&mut companion, far, &terrain, now, 1);
+    assert!(position(&companion).distance(far.feet) < 1.5);
+    // It is a new entity there, not the old one sliding across.
+    let (drawn, _) = companion.entities.tracked[&ID].transform(now);
+    assert!(drawn.distance(far.feet) < 1.5, "{drawn}");
+
+    // An owner up in the air has nowhere beside them: it stays, and runs along below.
+    let above = Owner {
+        feet: DVec3::new(-10.5, 30., 0.5),
+        sneaking: false,
+    };
+    let before = position(&companion);
+    run(&mut companion, above, &terrain, now, 20);
+    let after = position(&companion);
+    assert_eq!(after.y, 1.);
+    assert!(after.x < before.x - 2., "{before} {after}");
+}
+
+#[test]
+fn jumps_a_block_and_walks_up_a_slab() {
+    for (id, top) in [(block::GRASS, 2.), (block::SLAB, 1.5)] {
+        let mut terrain = flat();
+        // A wall across its way, and the ground beyond as high.
+        for x in 3..12 {
+            for z in -4..5 {
+                set(&mut terrain, IVec3::new(x, 1, z), id);
+            }
+        }
+        let mut companion = Companion::default();
+        let now = run(&mut companion, owner(0.5, 0.5), &terrain, Instant::now(), 1);
+        let beyond = Owner {
+            feet: DVec3::new(8.5, top, 0.5),
+            sneaking: false,
+        };
+        run(&mut companion, beyond, &terrain, now, 80);
+        let reached = position(&companion);
+        assert!((reached.y - top).abs() < 1e-6, "{id}: {reached}");
+        assert!(
+            reached.distance(beyond.feet) <= FOLLOW_TO + 0.1,
+            "{reached}"
+        );
+    }
+}
+
+#[test]
+fn swims() {
+    let mut terrain = flat();
+    // A pool three deep and wide, floored, between it and its owner.
+    for x in 3..7 {
+        for z in -3..4 {
+            set(&mut terrain, IVec3::new(x, 0, z), block::WATER_STILL);
+        }
+    }
+    let mut companion = Companion::default();
+    let now = run(&mut companion, owner(0.5, 0.5), &terrain, Instant::now(), 1);
+    let across = owner(10.5, 0.5);
+    run(&mut companion, across, &terrain, now, 200);
+    let reached = position(&companion);
+    assert!(
+        reached.distance(across.feet) <= FOLLOW_TO + 0.1,
+        "{reached}"
+    );
+}
+
+#[test]
+fn there_is_no_pet_without_a_choice_an_owner_or_a_world() {
+    let terrain = flat();
+    let mut companion = Companion::default();
+    let here = owner(0.5, 0.5);
+    let now = run(&mut companion, here, &terrain, Instant::now(), 2);
+    assert_eq!(companion.entities.tracked.len(), 1);
+    companion.update(Pet::None, false, Some(here), Some(&terrain), now);
+    assert!(companion.entities.tracked.is_empty());
+    run(&mut companion, here, &terrain, now, 2);
+    companion.update(CAT_PET, false, None, Some(&terrain), now);
+    assert!(companion.entities.tracked.is_empty());
+    companion.update(CAT_PET, false, Some(here), None, now);
+    assert!(companion.entities.tracked.is_empty());
+    // Where the world has not arrived, it waits to appear.
+    let nowhere = owner(500.5, 0.5);
+    run(&mut companion, nowhere, &terrain, now, 2);
+    assert!(companion.entities.tracked.is_empty());
+}
+
+/// The mesh of the pet as it stands in `companion`, and its height.
+fn mesh(companion: &Companion, now: Instant) -> (crate::mesh::Mesh, f32) {
+    let mesh = crate::entity_mesh::build_world_appearance(
+        &companion.entities,
+        now,
+        0.,
+        None,
+        DVec3::ZERO,
+        glam::Vec3::NEG_Z,
+        None,
+    );
+    let top = mesh
+        .vertices
+        .iter()
+        .map(|v| v.position[1])
+        .fold(f32::MIN, f32::max);
+    (mesh, top - 1.)
+}
+
+#[test]
+fn is_drawn_as_the_ocelot_model() {
+    let terrain = flat();
+    let here = owner(0.5, 0.5);
+    let mut companion = Companion::default();
+    let now = run(&mut companion, here, &terrain, Instant::now(), 2);
+    let (standing, height) = mesh(&companion, now);
+    // Eleven boxes: the head's four, the body, the tail's two and four legs.
+    assert_eq!(standing.vertices.len(), 11 * 24);
+    assert!(
+        standing
+            .vertices
+            .iter()
+            .all(|v| v.mode == 15. && v.tile >= crate::emote::model::layers::FIRST)
+    );
+    // The sheet is 64 by 32 on a square layer: its rows fill the whole height.
+    let (low, high) = standing
+        .vertices
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(low, high), v| {
+            (low.min(v.uv[1]), high.max(v.uv[1]))
+        });
+    assert!(low >= 0. && high <= 1. && high > 0.8, "{low} {high}");
+    // The ears' tips are 12 pixels up a model drawn at four fifths: 0.6 of a block.
+    assert!((height - 12. / 16. * 0.8).abs() < 0.02, "{height}");
+    let lowest = standing
+        .vertices
+        .iter()
+        .map(|v| v.position[1])
+        .fold(f32::MAX, f32::min);
+    assert!(
+        (lowest - 1.).abs() < 0.02,
+        "its paws are on the ground: {lowest}"
+    );
+
+    // Sitting, its body rears up; young, it is smaller with a head large for it.
+    let now = run(&mut companion, here, &terrain, now, SIT_AFTER + 2);
+    let (sitting, sat) = mesh(&companion, now);
+    assert_eq!(sitting.vertices.len(), standing.vertices.len());
+    assert!(sat > height + 0.05, "{sat} {height}");
+    let mut young = Companion::default();
+    let mut then = now;
+    for _ in 0..2 {
+        then += TICK;
+        young.update(CAT_PET, true, Some(here), Some(&terrain), then);
+    }
+    assert_eq!(young.entities.tracked[&ID].byte(12), 1);
+    let (_, small) = mesh(&young, then);
+    assert!(
+        small < height * 0.75 && small > height * 0.5,
+        "{small} {height}"
+    );
+}
