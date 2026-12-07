@@ -853,6 +853,7 @@ impl Renderer {
         self.water_texture_initialized = false;
         self.pack_animations = atlas.animations.clone();
         self.pack_animation_tick = 0;
+        self.instruments.reload(&atlas.ui);
         self.water_last_tick = web_time::Instant::now();
         if self.sign_font != atlas.ui.glyph_widths {
             self.sign_text.clear();

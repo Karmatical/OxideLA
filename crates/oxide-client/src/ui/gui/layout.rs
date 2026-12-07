@@ -76,6 +76,7 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
             true,
             Action::Main,
         ),
+        Screen::MissingTextures => missing_textures_buttons(&mut add, w, h),
         Screen::Pause => pause_buttons(gui, &mut add, w, h),
         Screen::Options
         | Screen::VideoSettings
@@ -91,6 +92,15 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
                 "Cancel",
                 true,
                 Action::CancelLogoText,
+            );
+        }
+        Screen::PetName => {
+            add([x, h - 52., 98., 20.], "Save", true, Action::SavePetName);
+            add(
+                [x + 102., h - 52., 98., 20.],
+                "Cancel",
+                true,
+                Action::CancelPetName,
             );
         }
         Screen::Controls => controls_buttons(gui, &mut add, w, h),
@@ -172,6 +182,13 @@ fn credits_buttons(add: &mut Add<'_>, w: f32, h: f32) {
             Action::OpenCredit(url),
         );
     }
+    // Below the contributors, with the other third-party credits; wider, for its long URL.
+    add(
+        [x - 145., 132., 290., 25.],
+        "Legacypack by nSpace",
+        true,
+        Action::OpenCredit("https://modrinth.com/resourcepack/legacypack"),
+    );
     add(
         [x - 100., h - 40., 200., 20.],
         "Done",
@@ -441,17 +458,24 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         }
         let index = match screen {
             Screen::VideoSettings if i >= 3 => i + 1,
-            // Oxide Settings: Logo beside its editor, the mod menus, then
-            // F3 Watermark beside Credits.
+            // Oxide Settings: Logo beside its editor, the mod menus, F3 Watermark
+            // beside Credits, then the pet beside its age.
             Screen::OxideSettings if i == 1 => 4,
+            Screen::OxideSettings if i >= 2 => i + 4,
             _ => i,
         };
         let label = gui.options.label(*setting);
         let column = index % 2;
         let row = (index / 2) as f32;
+        let (center, top) = if *setting == Setting::Sensitivity {
+            // GuiOptions.initGui: integer division for the slider's origin.
+            ((w / 2.).floor(), top.floor())
+        } else {
+            (w / 2., top)
+        };
         add(
             [
-                w / 2. - 155. + column as f32 * 160.,
+                center - 155. + column as f32 * 160.,
                 top + row * 24.,
                 150.,
                 20.,
@@ -559,6 +583,12 @@ fn settings_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
             "Credits...",
             true,
             Action::Credits,
+        );
+        add(
+            [w / 2. - 155., h / 6. + 96., 150., 20.],
+            "Pet Name...",
+            true,
+            Action::EditPetName,
         );
     }
     add(
@@ -819,6 +849,31 @@ fn texture_packs_buttons(add: &mut Add<'_>, w: f32, h: f32) {
         true,
         Action::PackDone,
     );
+}
+
+/// Nothing here leads into the game: only a texture pack (or the download) lets it continue.
+fn missing_textures_buttons(add: &mut Add<'_>, w: f32, h: f32) {
+    let (x, y) = (w / 2. - 100., (h / 4.).floor() + 90.);
+    // Taller than the rest: two lines of colored text (`draw_two_line_button`).
+    add(
+        [x, y, 200., 30.],
+        "Use Legacypack\nby nSpace",
+        true,
+        Action::UseLegacyPack,
+    );
+    add(
+        [x, y + 34., 98., 20.],
+        "Open folder",
+        true,
+        Action::OpenPackFolder,
+    );
+    add(
+        [x + 102., y + 34., 98., 20.],
+        "Try again",
+        true,
+        Action::RetryTextures,
+    );
+    add([x, y + 58., 200., 20.], "Quit game", true, Action::Quit);
 }
 
 fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {

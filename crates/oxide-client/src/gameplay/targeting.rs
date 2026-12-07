@@ -114,6 +114,15 @@ pub fn entity_bounds(kind: &Kind, meta_size: u8, position: DVec3) -> Option<Boun
             93 => (0.3, 0.4),
             94 => (0.95, 0.95),
             95 => (0.8, 0.8),
+            // EntityOcelot, a pet (`pet::CAT`).
+            98 => (0.6, 0.8),
+            // The mini ghast, a pet too (`pet::MINI_GHAST`).
+            156 => (0.6, 0.9),
+            // The Aether's pets: the mini phyg and flying cow, the sheepuff and the aerbunny.
+            157 => (0.45, 0.5),
+            158 => (0.45, 0.7),
+            159 => (0.9, 1.3),
+            160 => (0.4, 0.5),
             _ => return None,
         },
         Kind::Object { kind: 1, .. } => (1.5, 0.6),

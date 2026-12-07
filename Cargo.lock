@@ -1916,7 +1916,7 @@ dependencies = [
 
 [[package]]
 name = "oxide-client"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1933,8 +1933,10 @@ dependencies = [
  "lewton",
  "objc2-game-controller",
  "pollster",
+ "ring",
  "rodio",
  "serde_json",
+ "tcpmodem",
  "ureq",
  "url",
  "wasm-bindgen",
@@ -2540,6 +2542,10 @@ dependencies = [
  "quote",
  "syn 3.0.9",
 ]
+
+[[package]]
+name = "tcpmodem"
+version = "1.1.1"
 
 [[package]]
 name = "termcolor"

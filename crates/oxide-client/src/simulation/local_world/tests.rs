@@ -2243,11 +2243,17 @@ fn nearby_drops_merge() -> Result<()> {
     for _ in 0..30 {
         world.tick()?;
     }
+    // Only the drops lying on the floor count. The world around it keeps ticking on a clock
+    // seed, and tall grass a random tick pops there now and then leaves seeds.
+    let on_floor = |position: DVec3| {
+        let from = position - floor.as_dvec3();
+        (-2. ..5.).contains(&from.x) && (1. ..3.).contains(&from.y) && (-2. ..3.).contains(&from.z)
+    };
     let mut counts: Vec<(u16, u8)> = world
         .entities
         .values()
         .filter_map(|e| match e.kind {
-            Kind::Item { stack, .. } => Some((stack.id, stack.count)),
+            Kind::Item { stack, .. } if on_floor(e.position) => Some((stack.id, stack.count)),
             _ => None,
         })
         .collect();
@@ -2436,5 +2442,60 @@ fn spc_settings_change_world() -> Result<()> {
     assert_eq!(world.player.fire, 0);
     drop(world);
     std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+/// Caves that open onto a cliff or sit under an overhang are lit from the side once generated.
+/// Beta's generateSkylightMap dropped that light, leaving them black until a nearby block
+/// changed; these seeds had such caves in the starting area, some across chunk borders.
+#[test]
+fn generated_caves_lit_from_side() -> Result<()> {
+    use crate::block_update::Level;
+    for seed in ["173", "42"] {
+        let dir =
+            std::env::temp_dir().join(format!("oxide-side-light-{}-{seed}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut world = LocalWorld::open(&dir, "Test", seed, 0, &AtomicBool::new(false))?;
+        light_queue::drain(&mut world);
+        let sky = |w: &mut LocalWorld, q: IVec3| w.chunk(chunk_of(q)).get_sky_light(q);
+        let keys: Vec<_> = world.terrain.chunks.keys().copied().collect();
+        for (cx, cz) in keys {
+            // Only chunks with all their neighbours, since edge columns wait for those.
+            if !(-1..=1).all(|dx| (-1..=1).all(|dz| world.loaded((cx + dx, cz + dz)))) {
+                continue;
+            }
+            for x in cx * 16..cx * 16 + 16 {
+                for z in cz * 16..cz * 16 + 16 {
+                    let column = IVec3::new(x, 0, z);
+                    let top = light_queue::column_height(world.chunk(chunk_of(column)), column);
+                    for y in 1..top.min(127) {
+                        let p = IVec3::new(x, y, z);
+                        if world.terrain.block(p) != block::AIR {
+                            continue;
+                        }
+                        let brightest = [
+                            IVec3::X,
+                            IVec3::NEG_X,
+                            IVec3::Y,
+                            IVec3::NEG_Y,
+                            IVec3::Z,
+                            IVec3::NEG_Z,
+                        ]
+                        .into_iter()
+                        .map(|d| sky(&mut world, p + d))
+                        .max()
+                        .unwrap();
+                        let own = sky(&mut world, p);
+                        assert!(
+                            own + 1 >= brightest,
+                            "seed {seed}: sky light {own} at {p} beside {brightest}"
+                        );
+                    }
+                }
+            }
+        }
+        drop(world);
+        std::fs::remove_dir_all(dir)?;
+    }
     Ok(())
 }

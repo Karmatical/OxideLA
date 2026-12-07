@@ -1,4 +1,4 @@
-//! Touch play in the browser (docs/WEB.md). In the game a stick on the left half moves, a
+//! Touch play in the browser (DocOps docs/WEB.md). In the game a stick on the left half moves, a
 //! finger dragged on the right half looks, and buttons jump, sneak, mine (held), use, open
 //! the inventory and pause; a tap on the hotbar chooses its slot. In menus and containers a
 //! finger is the mouse. The controls appear with the first touch and go when the mouse is

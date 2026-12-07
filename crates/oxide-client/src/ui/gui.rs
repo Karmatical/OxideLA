@@ -2,6 +2,7 @@
 use crate::{
     hud::{Builder, fit, gui_size},
     mesh::Mesh,
+    settings::Setting,
 };
 use std::collections::VecDeque;
 use web_time::Instant;
@@ -35,6 +36,7 @@ pub enum Screen {
     Waypoints,
     AddWaypoint,
     LogoText,
+    PetName,
     LoginSettings,
     SaveLogin,
     Performance,
@@ -52,12 +54,17 @@ pub enum Screen {
     Sleep,
     Sign,
     Error,
+    /// The default texture pack is missing and nothing replaced it: the game waits for a pack.
+    MissingTextures,
     /// LoadingScreenRenderer while singleplayer builds the terrain after a portal.
     Travelling,
     /// HowManyItems' GuiOptionsHMI, GuiControlsHMI and GuiTabOrder.
     ItemsOptions,
     ItemsControls,
     ItemsTabs,
+    /// Oxide's emote editor, over the world: it draws and takes input itself
+    /// (`emote_editor`), so this screen has no buttons of its own.
+    EmoteEditor,
 }
 impl Screen {
     fn is_shaders(self) -> bool {
@@ -95,11 +102,24 @@ impl Screen {
                 | Self::RenameWorld
                 | Self::LoginSettings
                 | Self::LogoText
+                | Self::PetName
                 | Self::AddWaypoint
         )
     }
 }
+/// ScreenShotHelper's chat line, ahead of the file name.
+pub const SCREENSHOT_SAVED: &str = "Saved screenshot as ";
+/// What a screenshot's file name links to in `chat_link_hits`; never a web address.
+const SCREENSHOT_LINK: &str = "screenshots:";
+/// What a click in chat landed on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatLink {
+    /// A website, now waiting in `pending_link`.
+    Web,
+    /// A saved screenshot's name: the screenshots folder.
+    Screenshots,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     OpenChatLink,
     CancelChatLink,
@@ -158,6 +178,9 @@ pub enum Action {
     EditLogoText,
     SaveLogoText,
     CancelLogoText,
+    EditPetName,
+    SavePetName,
+    CancelPetName,
     SettingsDone,
     ClearAppearanceCache,
     LoginSettings(usize),
@@ -170,13 +193,17 @@ pub enum Action {
     ToggleSmoothLighting,
     Change(crate::settings::Setting),
     PreviousPlayerMarker(crate::settings::Setting),
-    SetSlider(crate::settings::Setting, u16),
+    SetSlider(Setting, f32),
     Performance,
     Controls,
     Rebind(usize),
     TexturePacks,
     PackDone,
     OpenPackFolder,
+    /// The missing-textures screen: download the default pack again, then look for added packs.
+    RetryTextures,
+    /// The missing-textures screen: install the bundled Legacypack and continue with it.
+    UseLegacyPack,
     Singleplayer,
     ImportWorld,
     CreateWorld,
@@ -216,6 +243,9 @@ pub struct Gui {
     #[cfg(debug_assertions)]
     pub debug_shaders: crate::debug_shaders::Menu,
     pub pending_link: Option<String>,
+    /// File names of the screenshots chat has announced: only these lines link to the folder,
+    /// so a server's look-alike message stays plain text.
+    pub screenshots: Vec<String>,
     chat_link_hits: std::cell::RefCell<Vec<([f32; 4], String)>>,
     chat_max_scroll: std::cell::Cell<usize>,
     splash: String,
@@ -279,6 +309,8 @@ pub struct Gui {
     /// The world behind the pause menu is this client's own, not a server's.
     pub own_world: bool,
     pub settings_error: String,
+    /// Why the default textures are missing, for the missing-textures screen.
+    pub textures_problem: String,
     pub login_server: String,
     pub login_username: String,
     pub login_saved: bool,
@@ -287,7 +319,7 @@ pub struct Gui {
     pub login_return: Screen,
     pub appearance_cache_busy: bool,
     pub appearance_cache_notice: String,
-    active_slider: Option<(crate::settings::Setting, [f32; 4])>,
+    active_slider: Option<(Setting, [f32; 4])>,
     history: Vec<String>,
     history_index: usize,
     edit_cursor: usize,
@@ -320,7 +352,8 @@ impl Gui {
             | Screen::Statistics
             | Screen::Achievements
             | Screen::Death
-            | Screen::Respawning => true,
+            | Screen::Respawning
+            | Screen::EmoteEditor => true,
             screen if screen.minimap_settings().is_some() => {
                 self.minimap_parent == Screen::Game || self.options_parent != Screen::Main
             }
@@ -338,6 +371,7 @@ impl Gui {
             | Screen::OxideSettings
             | Screen::Credits
             | Screen::LogoText
+            | Screen::PetName
             | Screen::Performance
             | Screen::Controls => self.options_parent != Screen::Main,
             _ => false,
@@ -377,6 +411,20 @@ impl Gui {
         self.input = self.options.classic_logo_text.clone();
         self.focus(false);
     }
+    /// Opens the pet's name for typing, as it was typed: its color codes too.
+    pub fn edit_pet_name(&mut self) {
+        self.screen = Screen::PetName;
+        self.input = self.options.pet_name.clone();
+        self.focus(false);
+    }
+    pub fn finish_pet_name(&mut self, save: bool) {
+        if save {
+            self.options.pet_name = crate::pet::clean_name(&self.input);
+        }
+        self.input.clear();
+        self.screen = Screen::OxideSettings;
+        self.focus(false);
+    }
     pub fn finish_logo_text(&mut self, save: bool) {
         if save {
             self.options.classic_logo_text = crate::settings::logo_text(&self.input);
@@ -390,6 +438,7 @@ impl Gui {
             #[cfg(debug_assertions)]
             debug_shaders: Default::default(),
             pending_link: None,
+            screenshots: Vec::new(),
             chat_link_hits: Default::default(),
             chat_max_scroll: Default::default(),
             splash: menu_splash(),
@@ -446,6 +495,7 @@ impl Gui {
             map: crate::menus::Map::new([false; 16]),
             own_world: false,
             settings_error: String::new(),
+            textures_problem: String::new(),
             login_server: String::new(),
             login_username: String::new(),
             login_saved: false,
@@ -509,7 +559,13 @@ fn draw_button(
         4.,
     );
     if let Some(value) = slider {
-        let knob = x + value * (bw - 8.);
+        let offset = value * (bw - 8.);
+        // GuiSlider.mouseDragged: truncate the thumb's offset to a GUI pixel.
+        let knob = x + if button.action == Action::Change(Setting::Sensitivity) {
+            offset.trunc()
+        } else {
+            offset
+        };
         b.sprite([knob, y, 4., bh], [0., 66., 4., 20.], 4.);
         b.sprite([knob + 4., y, 4., bh], [196., 66., 4., 20.], 4.);
     }
@@ -548,6 +604,46 @@ fn draw_button(
     );
 }
 
+/// A button taller than the 20-pixel sprite, with one colored line of label per `\n`. The
+/// sprite's top and bottom bevels keep their size; only its interior is stretched.
+fn draw_two_line_button(b: &mut Builder<'_>, button: &Button, mouse: [f32; 2]) {
+    let hover = button.enabled && inside(mouse, button.rect);
+    let [x, y, bw, bh] = button.rect;
+    let sy = if !button.enabled {
+        46.
+    } else if hover {
+        86.
+    } else {
+        66.
+    };
+    for (dy, dh, v, vh) in [
+        (0., 3., 0., 3.),
+        (3., bh - 6., 3., 14.),
+        (bh - 3., 3., 17., 3.),
+    ] {
+        b.sprite([x, y + dy, bw / 2., dh], [0., sy + v, bw / 2., vh], 4.);
+        b.sprite(
+            [x + bw / 2., y + dy, bw / 2., dh],
+            [200. - bw / 2., sy + v, bw / 2., vh],
+            4.,
+        );
+    }
+    // Gold and aqua, as formatting codes §6 and §b; yellow and white under the mouse.
+    let colors = if !button.enabled {
+        [[160. / 255.; 3]; 2]
+    } else if hover {
+        [[1., 1., 85. / 255.], [1.; 3]]
+    } else {
+        [[1., 170. / 255., 0.], [85. / 255., 1., 1.]]
+    };
+    let lines: Vec<_> = button.label.split('\n').collect();
+    let mut text_y = (y + (bh - lines.len() as f32 * 10. + 2.) / 2.).floor();
+    for (i, line) in lines.iter().enumerate() {
+        b.center(line, x + bw / 2., text_y, colors[i.min(1)]);
+        text_y += 10.;
+    }
+}
+
 fn chat_alpha(age: f32, open: bool) -> u8 {
     if open {
         255
@@ -559,20 +655,7 @@ fn chat_alpha(age: f32, open: bool) -> u8 {
 }
 fn menu_splash() -> String {
     #[cfg(not(target_arch = "wasm32"))]
-    let text = {
-        use std::io::Read;
-        let mut text = include_str!("../../../../assets/title-splashes.txt").to_owned();
-        if let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(
-            include_bytes!("../../../../assets/textures.zip").as_slice(),
-        )) && let Ok(mut file) = archive.by_name("title/splashes.txt")
-        {
-            let mut bundled = String::new();
-            if file.read_to_string(&mut bundled).is_ok() {
-                text = bundled;
-            }
-        }
-        text
-    };
+    let text = include_str!("../../../../assets/title-splashes.txt").to_owned();
     // The web build embeds no game text; the splashes come from the player's jar.
     #[cfg(target_arch = "wasm32")]
     let text = crate::assets::jar_splashes();
@@ -967,6 +1050,19 @@ fn featured_star(b: &mut Builder<'_>, x: f32, y: f32) {
 fn inside(p: [f32; 2], r: [f32; 4]) -> bool {
     p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3]
 }
+
+fn sensitivity_pointer(cursor: [f32; 2], size: (u32, u32), (w, h): (f32, f32)) -> [f32; 2] {
+    // GuiScreen.handleMouseInput: scale integer window pixels using the rounded-up GUI size.
+    let width = i64::from(size.0.max(1));
+    let height = i64::from(size.1.max(1));
+    let [x, y] = cursor.map(|v| i64::from(v as i32));
+    let y_from_bottom = height - 1 - y;
+    [
+        (x * w as i64 / width) as f32,
+        (h as i64 - 1 - y_from_bottom * h as i64 / height) as f32,
+    ]
+}
+
 struct Button {
     rect: [f32; 4],
     label: String,
@@ -1024,7 +1120,7 @@ fn minimap_panel(
     ]
 }
 // GuiControls.initGui and GameSettings.keyBindings; custom keys follow vanilla.
-const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start] = [
+const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start + 1] = [
     0,
     2,
     1,
@@ -1038,6 +1134,7 @@ const CONTROL_ORDER: [usize; crate::settings::MINIMAP_BINDINGS.start] = [
     10,
     11,
     crate::settings::ZOOM_BINDING,
+    crate::settings::EMOTE_BINDING,
 ];
 fn control_rect(row: usize, w: f32, h: f32) -> [f32; 4] {
     [

@@ -9,13 +9,16 @@ use std::{
         mpsc,
     },
 };
-pub const SERVER_ICON_SLOTS: usize = 128;
+/// Server icons on screen at once: the rows of the tallest list a window shows. With the
+/// players' skins and capes and the emote models' textures (`emote::model::layers`) these
+/// fill the 256 layers a texture array is sure to have.
+pub const SERVER_ICON_SLOTS: usize = 96;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Server {
     pub name: String,
     pub address: String,
-    /// The protocol to join with; `None` detects it (see docs/ALPHA_SERVERS.md).
+    /// The protocol to join with; `None` detects it (see DocOps docs/ALPHA_SERVERS.md).
     pub version: Option<crate::protocol::Version>,
 }
 impl Server {

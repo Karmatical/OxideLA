@@ -5,6 +5,8 @@ use super::*;
 
 mod benchmarking;
 pub mod commands;
+mod editing;
+mod emotes;
 mod events;
 mod frame;
 mod game;
@@ -12,6 +14,7 @@ pub(crate) mod gamepad;
 mod input;
 mod items;
 mod menu;
+mod pets;
 #[cfg(any(target_arch = "wasm32", target_os = "android"))]
 pub(crate) mod touch;
 
@@ -307,6 +310,8 @@ impl App {
             b.set_gpu_vendor(renderer.adapter_info().vendor);
         }
         self.renderer = Some(renderer);
+        // A new renderer has none of the emote models' textures.
+        emote::model::layers::renderer_replaced();
         self.apply_options(false);
         if self.gui.options.fullscreen {
             self.apply_fullscreen();

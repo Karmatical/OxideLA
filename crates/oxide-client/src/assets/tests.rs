@@ -20,6 +20,7 @@ fn extrusion_sizes_survive_overrides() -> Result<()> {
 }
 
 use super::*;
+use std::io::Cursor;
 fn synthetic_zip(path: &Path, files: &[(&str, Vec<u8>)]) -> Result<()> {
     use std::io::Write;
     let mut writer = zip::ZipWriter::new(File::create(path)?);
@@ -129,13 +130,55 @@ fn font_metrics_use_blue_channel() -> Result<()> {
 }
 
 #[test]
+fn pack_font_cell_padding_is_not_spacing() {
+    // Legacypack's cells: glyphs start 5 of 48 texels in, with these spans of ink. Advances
+    // match the pack in a client that renders it as intended (GUI scale 3 screenshots).
+    let mut font = RgbaImage::new(768, 768);
+    let mut ink = |code: u32, columns: std::ops::Range<u32>| {
+        for x in columns {
+            font.put_pixel(code % 16 * 48 + x, code / 16 * 48 + 20, Rgba([255; 4]));
+        }
+    };
+    ink(u32::from(b'G'), 5..41); // 6 pixels
+    ink(u32::from(b'W'), 5..42); // 6.17
+    ink(u32::from(b'd'), 5..38); // 5.5
+    ink(u32::from(b'_'), 5..27); // 3.67
+    ink(u32::from(b'l'), 5..18); // 2.17
+    // Set one texel further in than the rest, as in the pack; that offset is kept.
+    ink(u32::from(b'O'), 6..42);
+    // Centered in its cell: it loses the shared margin and no more.
+    ink(179, 20..28);
+    let mut ui = UiAssets::default();
+    ui.layers[3] = font;
+    ui.measure_pack_font();
+    // Whole pixels of ink plus Beta's one-pixel gap, and a 2-pixel space for padded cells.
+    let width = |c: u8| ui.glyph_widths[usize::from(c)];
+    assert_eq!(
+        [b'G', b'W', b'd', b'_', b'l', b'O', b' '].map(width),
+        [7, 7, 6, 4, 3, 7, 2]
+    );
+    let font = &ui.layers[3];
+    let row = |code: u32| {
+        (0..48)
+            .filter(|&x| font.get_pixel(code % 16 * 48 + x, code / 16 * 48 + 20)[3] > 0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(row(u32::from(b'G')), (0..36).collect::<Vec<_>>());
+    assert_eq!(row(u32::from(b'O')), (1..37).collect::<Vec<_>>());
+    assert_eq!(row(179), (15..23).collect::<Vec<_>>());
+}
+
+#[test]
 fn packs_overlay_and_restore_default() -> Result<()> {
     let root = test_root("resources")?;
     let path = root.join("partial.zip");
-    let base = Atlas::embedded()?;
+    let base = Atlas::preview();
     let blue = RgbaImage::from_pixel(512, 512, Rgba([0, 0, 255, 255]));
     let mut pack_font = RgbaImage::new(512, 512);
-    // A black, opaque HD glyph must contribute to the advance width.
+    // A black, opaque HD glyph must contribute to the advance width; it spans columns 1..=30
+    // of its 32-texel cell, so it moves one texel left before it is measured. A quarter-pixel
+    // margin is not padding, so the space stays Beta's.
+    pack_font.put_pixel(33, 128, Rgba([0, 0, 0, 255]));
     pack_font.put_pixel(62, 128, Rgba([0, 0, 0, 255]));
     // A near-invisible fringe the shader discards must not.
     pack_font.put_pixel(95, 128, Rgba([0, 0, 0, 2]));
@@ -166,8 +209,13 @@ fn packs_overlay_and_restore_default() -> Result<()> {
             .iter()
             .all(|image| image.dimensions() == (512, 512))
     );
-    assert_eq!(selected.ui.layers[3], pack_font);
-    assert_eq!(selected.ui.glyph_widths[65], 9);
+    let mut aligned = RgbaImage::new(512, 512);
+    aligned.put_pixel(32, 128, Rgba([0, 0, 0, 255]));
+    aligned.put_pixel(61, 128, Rgba([0, 0, 0, 255]));
+    aligned.put_pixel(95, 128, Rgba([0, 0, 0, 2]));
+    assert_eq!(selected.ui.layers[3], aligned);
+    // 30 of 32 texels: 7.5 pixels of ink, so 7 plus the gap.
+    assert_eq!(selected.ui.glyph_widths[65], 8);
     assert_eq!(selected.ui.glyph_widths[66], 1);
     assert_eq!(selected.ui.glyph_widths[32], 4);
     assert_ne!(selected.ui.glyph_widths, base.ui.glyph_widths);
@@ -183,12 +231,16 @@ fn packs_overlay_and_restore_default() -> Result<()> {
         selected.skins[Skin::Cow as usize],
         base.skins[Skin::Cow as usize]
     );
-    let mut default_instruments = crate::item_animation::Instruments::new(&base.ui);
+    // The compass and clock are drawn over the pack's own sprites, at its item resolution.
     let mut pack_instruments = crate::item_animation::Instruments::new(&selected.ui);
-    assert_eq!(
-        default_instruments.advance(0.05, glam::DVec3::ZERO, 0., glam::IVec3::ZERO, 6000, 0),
-        pack_instruments.advance(0.05, glam::DVec3::ZERO, 0., glam::IVec3::ZERO, 6000, 0)
-    );
+    assert_eq!(pack_instruments.tile_size(), 32);
+    let frames = pack_instruments
+        .advance(0.05, glam::DVec3::ZERO, 0., glam::IVec3::ZERO, 6000, 0)
+        .unwrap();
+    for (_, pixels) in &frames {
+        assert_eq!(pixels.len(), 32 * 32 * 4);
+        assert!(pixels.chunks(4).any(|p| p == [0, 0, 255, 255]));
+    }
     synthetic_zip(&path, &[])?;
     let empty = base.clone().with_pack(&path)?;
     assert_eq!(empty.pixels, base.pixels);
@@ -221,10 +273,13 @@ fn config_found_from_any_launch_dir() -> Result<()> {
 }
 
 #[test]
-fn embedded_textures_are_complete() -> Result<()> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(
-        include_bytes!("../../../../assets/textures.zip").as_slice(),
-    ))?;
+fn default_textures_are_complete() -> Result<()> {
+    // The default pack is downloaded on first launch, not kept in the repository.
+    if !default_textures::ready() {
+        eprintln!("Skipped: the default textures have not been downloaded yet");
+        return Ok(());
+    }
+    let mut archive = zip::ZipArchive::new(File::open(default_textures::zip_path())?)?;
     for name in [
         "terrain.png",
         "misc/grasscolor.png",
@@ -239,9 +294,10 @@ fn embedded_textures_are_complete() -> Result<()> {
             "Missing {name}"
         );
     }
-    let atlas = Atlas::embedded()?;
+    let atlas = Atlas::default_pack()?;
+    assert!(!atlas.missing_textures);
     assert_eq!(atlas.pixels.dimensions(), (256, 256));
-    assert!(atlas.source.starts_with("embedded"));
+    assert!(atlas.source.starts_with("default"));
     assert!(atlas.colors.grass.is_some() && atlas.colors.foliage.is_some());
     assert_ne!(atlas.pixels, Atlas::preview().pixels);
     assert!(
@@ -252,7 +308,56 @@ fn embedded_textures_are_complete() -> Result<()> {
             .filter(|(i, _)| !matches!(SKIN_FILES[*i], "art/kz.png" | "particles.png"))
             .all(|(_, s)| s.dimensions() == atlas.skins[0].dimensions())
     );
-    assert!(atlas.ui.glyph_widths.iter().any(|w| *w != 6));
+    assert_ne!(atlas.ui.glyph_widths, Atlas::preview().ui.glyph_widths);
+    Ok(())
+}
+
+#[test]
+fn fallback_font_and_buttons_are_drawn() {
+    let ui = UiAssets::default();
+    let ink = |code: u32| {
+        (0..16).any(|y| {
+            (0..16).any(|x| ui.layers[3].get_pixel(code % 16 * 16 + x, code / 16 * 16 + y)[3] > 0)
+        })
+    };
+    assert!((33..127).all(ink), "every printable ASCII glyph has ink");
+    assert!(!ink(32));
+    assert_eq!(ui.glyph_widths[b'A' as usize], 6);
+    assert_eq!(ui.glyph_widths[b'i' as usize], 2);
+    assert_eq!(ui.glyph_widths[b' ' as usize], 4);
+    for top in [46, 66, 86] {
+        assert_eq!(ui.layers[0].get_pixel(100, top + 10)[3], 255);
+    }
+}
+
+#[test]
+fn missing_default_pack_is_not_listed() -> Result<()> {
+    let root = test_root("missing-default")?;
+    synthetic_zip(
+        &root.join("full.zip"),
+        &[("terrain.png", png(&RgbaImage::new(256, 256))?)],
+    )?;
+    synthetic_zip(&root.join("partial.zip"), &[])?;
+    let mut missing = Atlas::preview();
+    missing.missing_textures = true;
+    let packs = scan_texture_packs(vec![root.clone()], &missing, &[]);
+    assert_eq!(
+        packs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["full.zip", "partial.zip"]
+    );
+    assert!(pack_has_terrain(&root.join("full.zip")));
+    assert!(!pack_has_terrain(&root.join("partial.zip")));
+    let restored = missing.clone().with_pack(&root.join("full.zip"))?;
+    assert!(!restored.missing_textures);
+    assert!(
+        missing
+            .with_pack(&root.join("partial.zip"))?
+            .missing_textures
+    );
+    let packs = scan_texture_packs(vec![root.clone()], &Atlas::preview(), &[]);
+    assert_eq!(packs[0].name, "Default");
+    assert_eq!(packs[0].description[0], "The default look of Minecraft");
+    fs::remove_dir_all(root)?;
     Ok(())
 }
 
@@ -263,10 +368,11 @@ fn terrain_override_keeps_font_and_skins() -> Result<()> {
     let result = Atlas::from_path(&path);
     fs::remove_file(&path)?;
     let atlas = result?;
-    let embedded = Atlas::embedded()?;
+    let base = Atlas::base();
     assert_eq!(atlas.pixels.get_pixel(0, 0), &Rgba([9, 8, 7, 255]));
-    assert_eq!(atlas.ui.layers[3], embedded.ui.layers[3]);
-    assert_eq!(atlas.skins[0], embedded.skins[0]);
+    assert!(!atlas.missing_textures);
+    assert_eq!(atlas.ui.layers[3], base.ui.layers[3]);
+    assert_eq!(atlas.skins[0], base.skins[0]);
     Ok(())
 }
 
@@ -285,4 +391,10 @@ fn multimc_mod_order_skips_disabled() {
             PathBuf::from("instance/jarmods/hydra.jar")
         ]
     );
+}
+
+#[test]
+fn pack_text_reads_windows_section_signs() {
+    assert_eq!(pack_text(b"\xa73Blue \xa7rplain"), "§3Blue §rplain");
+    assert_eq!(pack_text("§eUTF-8 é".as_bytes()), "§eUTF-8 é");
 }

@@ -286,7 +286,8 @@ pub fn worlds(
     });
 }
 
-/// GuiTexturePackSlot.drawSlot, with thumbnails rasterized at their displayed 32-pixel size.
+/// GuiTexturePackSlot.drawSlot, with thumbnails rasterized at the slot's on-screen pixel size
+/// so icons larger than 32 pixels keep their detail at higher GUI scales.
 pub fn texture_packs(
     b: &mut Builder<'_>,
     l: &Layout,
@@ -296,18 +297,38 @@ pub fn texture_packs(
 ) {
     list(b, l, scrolled, selected, &mut |b, row, x, y| {
         if let Some(pack) = row.and_then(|row| packs.get(row)) {
-            let icon = &pack.thumbnail;
-            for py in 0..32 {
+            // Screen pixels across the slot, but never more than the icon has to show.
+            let source = pack.thumbnail.width().max(pack.thumbnail.height());
+            let side = ((32. * b.scale).round() as u32).clamp(32, source.max(32));
+            let resized;
+            let icon = if pack.thumbnail.dimensions() == (side, side) {
+                &pack.thumbnail
+            } else {
+                resized = image::imageops::resize(
+                    &pack.thumbnail,
+                    side,
+                    side,
+                    image::imageops::FilterType::Nearest,
+                );
+                &resized
+            };
+            let cell = 32. / side as f32;
+            for py in 0..side {
                 let mut px = 0;
-                while px < 32 {
+                while px < side {
                     let color = icon.get_pixel(px, py).0;
                     let start = px;
                     px += 1;
-                    while px < 32 && icon.get_pixel(px, py).0 == color {
+                    while px < side && icon.get_pixel(px, py).0 == color {
                         px += 1;
                     }
                     b.alpha(
-                        [x + start as f32, y + py as f32, (px - start) as f32, 1.],
+                        [
+                            x + start as f32 * cell,
+                            y + py as f32 * cell,
+                            (px - start) as f32 * cell,
+                            cell,
+                        ],
                         [
                             color[0] as f32 / 255.,
                             color[1] as f32 / 255.,

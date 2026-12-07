@@ -83,6 +83,10 @@ struct Options {
     /// Copy a Java Beta 1.7.3 world folder into Oxide saves, then show the menu.
     #[arg(long, value_name = "WORLD_FOLDER")]
     import_world: Option<PathBuf>,
+    /// Copy pet textures: the cats' from a Minecraft 1.2 or later JAR or a resource pack ZIP,
+    /// the Aether animals' from the Aether mod's ZIP.
+    #[arg(long, value_name = "JAR")]
+    pet_textures: Option<PathBuf>,
     /// Time of day for diagnostic previews and snapshots (6000 is noon).
     #[arg(long, default_value_t = 6000)]
     time: i64,
@@ -92,7 +96,7 @@ struct Options {
     /// Record frame timings and coordinates to a CSV file.
     #[arg(long, value_name = "CSV")]
     frame_log: Option<PathBuf>,
-    /// Run the standard benchmark, write its JSON record here and exit (docs/BENCHMARK.md).
+    /// Run the standard benchmark, write its JSON record here and exit (DocOps docs/BENCHMARK.md).
     #[arg(long, value_name = "JSON", conflicts_with_all = [
         "server", "snapshot", "entity_preview", "import_world", "singleplayer_server",
         "smooth_lighting", "fps", "width", "height", "username",
@@ -115,9 +119,12 @@ struct Options {
     /// Player name, supplied at launch; menus never edit it.
     #[arg(long, default_value = "Karmatical0", value_parser = parse_username)]
     username: String,
-    /// Override embedded textures with a Beta directory, JAR, ZIP, or terrain.png.
+    /// Override the default textures with a Beta directory, JAR, ZIP, or terrain.png.
     #[arg(long)]
     assets: Option<PathBuf>,
+    /// Never download anything: the default textures and sounds must already be present.
+    #[arg(long)]
+    offline: bool,
     /// Use development colors without loading game assets.
     #[arg(long)]
     preview_colors: bool,
@@ -201,6 +208,14 @@ fn run(
         options.username = benchmark::USERNAME.into();
         options.mute = true;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = &options.pet_textures {
+        let count = pet::import_textures(path)?;
+        println!(
+            "Pet textures: {count} copied to {}",
+            pet::folder().display()
+        );
+    }
     if let Some(path) = &options.import_world {
         let world = singleplayer::import_world(&singleplayer::worlds_root(), path)?;
         println!("Imported world: {} ({})", world.name, world.path.display());
@@ -221,6 +236,22 @@ fn run(
     // Before the first mesh: signs bake display light.
     lighting::set_display_gamma(saved.gamma);
     hud::set_gui_scale(saved.gui_scale);
+    settings::set_offline(options.offline);
+    // The "Default" texture pack lives in the data folder, fetched on first launch.
+    #[cfg(not(target_arch = "wasm32"))]
+    let texture_problem = if options.preview_colors {
+        String::new()
+    } else {
+        match assets::default_textures::ensure(options.offline) {
+            Ok(()) => String::new(),
+            Err(error) => {
+                eprintln!("Default textures unavailable: {error:#}");
+                format!("{error:#}")
+            }
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let texture_problem = String::new();
     #[cfg(not(target_arch = "wasm32"))]
     let base_atlas = Atlas::load(options.assets.as_deref(), options.preview_colors)?;
     #[cfg(target_arch = "wasm32")]
@@ -240,7 +271,16 @@ fn run(
             }
         }
     };
+    // Only the title screen can wait for the player to add a pack.
+    if atlas.missing_textures && (!main_menu || benchmark.is_some()) {
+        anyhow::bail!(
+            "No textures are available ({texture_problem}). Add a Beta 1.7.3 texture pack to {} \
+             or pass --assets.",
+            assets::texture_pack_folder().display()
+        );
+    }
     mesh::set_opaque_tiles(atlas.opaque_tiles());
+    mesh::set_item_grass_tint(&atlas.colors);
     println!(
         "Textures: {} ({}x{})",
         atlas.source,
@@ -250,6 +290,7 @@ fn run(
     let mut appearances =
         player_appearance::Appearances::new(&atlas.skins[assets::Skin::Player as usize])?;
     appearances.set_osm_disabled(saved.disable_osm_cosmetics);
+    let emote_layout = emote_wheel::Layout::from_saved(&saved.emote_wheel);
     let mut remote = options
         .server
         .as_deref()
@@ -375,6 +416,10 @@ fn run(
             renderer.replace_labels(&ghost, &labels);
             renderer.update_sign_text(terrain, &camera, &atlas.ui.glyph_widths);
             renderer.replace_relative_entities(&entities_mesh, origin);
+            // The textures that mesh drew from layers of their own: the pets'.
+            for (layer, pixels) in emote::model::layers::take_uploads() {
+                renderer.upload_player_texture(layer, &pixels);
+            }
             if saved.entity_shadows {
                 renderer.replace_shadows(&entity_shadows::build(
                     entities,
@@ -496,6 +541,10 @@ fn run(
         minimap_palette: minimap::Palette::from_atlas(&atlas.pixels),
         gui: {
             let mut gui = gui::Gui::new(main_menu);
+            if atlas.missing_textures {
+                gui.screen = gui::Screen::MissingTextures;
+                gui.textures_problem = texture_problem;
+            }
             gui.startup_graphics_backend = saved.graphics_backend;
             gui.startup_integrated_gpu = saved.prefer_integrated_gpu;
             gui.active_mesh_threads = chunk_stream.as_ref().map(|_| saved.mesh_threads);
@@ -521,7 +570,17 @@ fn run(
         ambient: ambient_particles::Ambient::default(),
         appearances,
         local_entities: entities::Entities::default(),
+        pet: Default::default(),
         perspective: camera::Perspective::FirstPerson,
+        // The wheel reads the folder and gives its clips their slots each time it opens.
+        emotes: emote::Library::built_in(),
+        emote_layout,
+        emote_wheel: Default::default(),
+        emote_view: None,
+        emote_anchor: glam::DVec3::ZERO,
+        emote_shared: false,
+        emote_editor: None,
+        emote_editor_view: camera::Perspective::FirstPerson,
         zoom_mouse: Default::default(),
         feedback: Vec::new(),
         cursor: [0.; 2],
@@ -656,7 +715,24 @@ struct App {
     ambient: ambient_particles::Ambient,
     appearances: player_appearance::Appearances,
     local_entities: entities::Entities,
+    /// The animal that follows the player, which only this client draws.
+    pet: pet::Companion,
     perspective: camera::Perspective,
+    /// The emotes the wheel offers.
+    emotes: emote::Library,
+    /// Which emote sits in which of the wheel's slots.
+    emote_layout: emote_wheel::Layout,
+    emote_wheel: emote_wheel::Wheel,
+    /// The view to return to when the emote that turned the camera ends.
+    emote_view: Option<camera::Perspective>,
+    /// Where the player stood when the emote began.
+    emote_anchor: glam::DVec3,
+    /// The emote playing was sent to the Hydra channel, so its end is owed there too.
+    emote_shared: bool,
+    /// The emote editor, while it is open (`app::editing`).
+    emote_editor: Option<emote_editor::Editor>,
+    /// The view to return to when the editor closes.
+    emote_editor_view: camera::Perspective,
     zoom_mouse: camera::MouseSmoothing,
     feedback: Vec<(targeting::BlockHit, u8, Instant)>,
     cursor: [f32; 2],

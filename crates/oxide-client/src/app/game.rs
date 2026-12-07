@@ -83,6 +83,8 @@ impl App {
         }
         if std::mem::take(&mut session.respawned) {
             self.local_entities = entities::Entities::default();
+            // The pet stays in the world left behind; another appears beside the player.
+            self.pet.clear();
             self.ambient.clear();
             self.player = player::Player::new(self.player.feet);
             self.flight.active = false;

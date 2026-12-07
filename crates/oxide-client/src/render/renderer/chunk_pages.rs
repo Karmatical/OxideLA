@@ -1,7 +1,7 @@
 //! Terrain section geometry sub-allocated from fixed-size shared pages, so the
 //! section loop binds buffers only when the page or index format changes and
 //! draws with base vertex and first index offsets. Pages never grow: large
-//! buffer allocations stalled Vulkan (docs/PERFORMANCE.md, "Vulkan chunk-buffer
+//! buffer allocations stalled Vulkan (DocOps docs/PERFORMANCE.md, "Vulkan chunk-buffer
 //! allocation"). Without base-vertex draws every section keeps its own buffers.
 use crate::mesh::{ChunkIndices, ChunkVertex, PackedChunk};
 use std::ops::Range;

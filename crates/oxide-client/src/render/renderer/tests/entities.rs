@@ -823,6 +823,7 @@ fn skin_layers_and_mesh_clearing() -> Result<()> {
     }
     let atlas = Atlas {
         animations: Vec::new(),
+        missing_textures: false,
         pack_icons: Default::default(),
         colors: Default::default(),
         ui: Default::default(),
@@ -1780,5 +1781,222 @@ fn entity_lighting_captures() -> Result<()> {
         image::imageops::overlay(&mut strip, &renderer.capture_image()?, i as i64 * 640, 0);
     }
     strip.save(dir.join("sheep-walking-frames.png"))?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires GPU; saves a sheet of each built-in emote's poses for review"]
+fn emote_review_sheets() -> Result<()> {
+    use crate::{
+        emote::{Library, Playing, TICKS_PER_SECOND},
+        entities::{Entities, Kind, Update},
+        inventory::ItemStack,
+    };
+    use glam::{DVec3, Vec3};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let atlas = vanilla_test_atlas().or_else(|_| Atlas::load(None, true))?;
+    let dir = root.join(".local/screenshots/emotes");
+    std::fs::create_dir_all(&dir)?;
+    let (width, height) = (320, 400);
+    let mut renderer = pollster::block_on(Renderer::new(
+        None,
+        &Mesh::default(),
+        &atlas,
+        (width, height),
+    ))?;
+    renderer.sky_color = [0.35, 0.45, 0.6, 1.];
+    renderer.fog_color = [0.35, 0.45, 0.6, 1.];
+    let mut camera = Camera::new(&crate::terrain::Terrain::empty());
+    let now = std::time::Instant::now();
+    for clip in Library::built_in().clips {
+        let mut entities = Entities::default();
+        entities.apply(
+            Update::Spawn {
+                id: 1,
+                kind: Kind::Player("Emoter".into()),
+                position: DVec3::ZERO,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )?;
+        // A sword shows whether the hand's item follows the forearm.
+        entities.apply(
+            Update::Equipment {
+                id: 1,
+                slot: 0,
+                stack: Some(ItemStack {
+                    id: 267,
+                    count: 1,
+                    damage: 0,
+                }),
+            },
+            now,
+        )?;
+        entities.tracked.get_mut(&1).unwrap().emote = Some(Playing::new(clip.clone(), now));
+        // Four moments of the clip: across one loop once it has faded in, or across a one-shot.
+        let (from, span) = if clip.looping {
+            (clip.length, clip.length - clip.loop_start)
+        } else {
+            (0., clip.length)
+        };
+        // A long clip is shown at twice as many moments.
+        let columns: u32 = if clip.length > 100. { 8 } else { 4 };
+        let mut sheet = image::RgbaImage::new(width * columns, height * 2);
+        for column in 0..columns {
+            let share = column as f32 / columns as f32;
+            let ticks = from
+                + span
+                    * (share
+                        + if clip.looping {
+                            0.
+                        } else {
+                            0.8 / columns as f32
+                        });
+            let at = now + Duration::from_secs_f32(ticks / TICKS_PER_SECOND);
+            let mesh = crate::entity_mesh::build(&entities, at, 0.);
+            assert!(
+                mesh.vertices
+                    .iter()
+                    .all(|v| v.position.iter().all(|p| p.is_finite())),
+                "{} has a broken vertex at tick {ticks}",
+                clip.id
+            );
+            renderer.replace_entities(&mesh);
+            // The textures of the models the emote brought, as the game hands them over.
+            for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+                renderer.upload_player_texture(layer, &pixels);
+            }
+            for (row, position) in [Vec3::new(0., 1.2, 3.), Vec3::new(2.6, 1.5, 1.5)]
+                .into_iter()
+                .enumerate()
+            {
+                camera.look_at(position, Vec3::new(0., 0.9, 0.));
+                renderer.update_camera(&camera);
+                image::imageops::overlay(
+                    &mut sheet,
+                    &renderer.capture_image()?,
+                    i64::from(column * width),
+                    row as i64 * i64::from(height),
+                );
+            }
+        }
+        sheet.save(dir.join(format!("{}.png", clip.id)))?;
+    }
+    // The wheel as the game draws it, a moment after it opened, with the pointer on a slot.
+    let size = (854, 480);
+    let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+    renderer.sky_color = [0.35, 0.45, 0.6, 1.];
+    renderer.fog_color = [0.35, 0.45, 0.6, 1.];
+    let library = Library::built_in();
+    let mut layout = crate::emote_wheel::Layout::default();
+    layout.sync(&library);
+    let mut wheel = crate::emote_wheel::Wheel::default();
+    wheel.open(now);
+    wheel.moved(120., -120., 2.);
+    let (scale, gui) = crate::hud::gui_size(size);
+    let mut b = crate::hud::Builder {
+        mesh: Mesh::default(),
+        scale,
+        glyph_widths: &atlas.ui.glyph_widths,
+    };
+    wheel.build(
+        &mut b,
+        gui,
+        &layout,
+        &library,
+        None,
+        now + Duration::from_millis(600),
+    );
+    crate::emote::model::layers::renderer_replaced();
+    for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+        renderer.upload_player_texture(layer, &pixels);
+    }
+    renderer.replace_ui(&b.mesh, true);
+    renderer.update_camera(&camera);
+    renderer.capture_image()?.save(dir.join("wheel.png"))?;
+
+    // The editor as the game shows it: the player under its camera, holding the clip's pose
+    // at the playhead, with the panels over it. Once on the hat's own bone, once on the clip.
+    use crate::emote_editor::{Editor, Selection};
+    let tip_hat = library
+        .clips
+        .iter()
+        .find(|clip| clip.id == "tip_hat")
+        .unwrap();
+    for (name, size, selection, tick) in [
+        (
+            "editor-bone.png",
+            (854, 480),
+            Selection::Target(crate::emote::Target::Model(0)),
+            18.,
+        ),
+        ("editor-clip.png", (1280, 720), Selection::Clip, 30.),
+        (
+            "editor-small.png",
+            (640, 480),
+            Selection::Target(crate::emote::Target::Bone(crate::emote::Bone::RightArm)),
+            8.,
+        ),
+    ] {
+        let mut renderer = pollster::block_on(Renderer::new(None, &Mesh::default(), &atlas, size))?;
+        renderer.sky_color = [0.35, 0.45, 0.6, 1.];
+        renderer.fog_color = [0.35, 0.45, 0.6, 1.];
+        let mut editor = Editor::new((**tip_hat).clone(), Some("tip_hat".into()), 0.);
+        match selection {
+            Selection::Target(target) => editor.select(target),
+            Selection::Clip => {
+                let (_, gui) = crate::hud::gui_size(size);
+                // The "Clip" row is the first of the list.
+                editor.press([10., 20.], false, gui, &library);
+                editor.release([10., 20.]);
+            }
+        }
+        for _ in 0..tick as usize {
+            editor.key(
+                winit::keyboard::KeyCode::ArrowRight,
+                None,
+                Default::default(),
+            );
+        }
+        let mut entities = Entities::default();
+        entities.apply(
+            Update::Spawn {
+                id: 1,
+                kind: Kind::Player("Emoter".into()),
+                position: DVec3::ZERO,
+                yaw: 0.,
+                pitch: 0.,
+                metadata: Default::default(),
+            },
+            now,
+        )?;
+        entities.tracked.get_mut(&1).unwrap().emote =
+            Some(Playing::held(editor.shown(), editor.tick(), now));
+        renderer.replace_entities(&crate::entity_mesh::build(&entities, now, 0.));
+        crate::emote::model::layers::renderer_replaced();
+        for (layer, pixels) in crate::emote::model::layers::take_uploads() {
+            renderer.upload_player_texture(layer, &pixels);
+        }
+        let (yaw, pitch, distance) = editor.orbit();
+        let target = Vec3::new(0., 1., 0.);
+        let offset = Vec3::new(
+            -yaw.sin() * pitch.cos(),
+            pitch.sin(),
+            yaw.cos() * pitch.cos(),
+        ) * distance;
+        camera.look_at(target + offset, target);
+        let (scale, gui) = crate::hud::gui_size(size);
+        let mut b = crate::hud::Builder {
+            mesh: Mesh::default(),
+            scale,
+            glyph_widths: &atlas.ui.glyph_widths,
+        };
+        editor.build(&mut b, gui, &library, Some([gui.0 / 2., gui.1 / 2. - 30.]));
+        renderer.replace_ui(&b.mesh, true);
+        renderer.update_camera(&camera);
+        renderer.capture_image()?.save(dir.join(name))?;
+    }
     Ok(())
 }

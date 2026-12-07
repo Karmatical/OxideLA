@@ -33,6 +33,7 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => {
+                self.gui.cancel_sensitivity_drag();
                 let was_drawable = self.drawable();
                 self.surface_sized = size.width > 0 && size.height > 0;
                 if let Some(renderer) = &mut self.renderer {
@@ -79,6 +80,15 @@ impl ApplicationHandler for App {
                 button: MouseButton::Right,
                 ..
             } => self.right_button(state),
+            // A file dropped on the emote editor is an animation to convert.
+            WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::EmoteEditor => {
+                self.import_emote_file(&path);
+            }
+            // A jar dropped on Oxide Settings has the pets' textures.
+            #[cfg(not(target_arch = "wasm32"))]
+            WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::OxideSettings => {
+                self.import_pet_textures(&path);
+            }
             WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::Singleplayer => {
                 if let Err(error) = self.start_world_import(Some(path)) {
                     self.gui.settings_error = format!("Import failed: {error:#}");
@@ -147,6 +157,14 @@ impl ApplicationHandler for App {
                 ))
         {
             self.items.viewer = None;
+        }
+        // A pack dropped into the folder lets the missing-textures screen continue by itself.
+        if self.gui.screen == gui::Screen::MissingTextures
+            && self.last_pack_scan.elapsed() >= Duration::from_secs(1)
+            && let Err(error) = self.retry_textures(false)
+        {
+            self.gui.settings_error = format!("Could not load pack: {error:#}");
+            self.last_pack_scan = Instant::now();
         }
         if self.gui.screen == gui::Screen::TexturePacks
             && self.last_pack_scan.elapsed() >= Duration::from_secs(1)

@@ -1,5 +1,5 @@
 //! The browser has no TCP, so the web build reaches a server through a WebSocket bridge
-//! (docs/WEB.md) that passes the bytes on unchanged. The bridge's address is the server's.
+//! (DocOps docs/WEB.md) that passes the bytes on unchanged. The bridge's address is the server's.
 //! The game thread pumps it each poll: what arrived is cut into packets, and what is queued
 //! is sent.
 
@@ -233,6 +233,8 @@ impl Connection {
                     socket.events.send(Packet::Position(pose))?;
                 }
                 Packet::Ignored => {}
+                // A browser cannot open the raw TCP side channel a Hydra server offers.
+                Packet::EstablishChannel { .. } => {}
                 // NetLoginHandler: a newer server turns Alpha away; Beta 1.1_02 is next.
                 Packet::Disconnect(reason)
                     if self.version == protocol::Version::Alpha126

@@ -797,6 +797,15 @@ impl Builder<'_> {
             v.shade = alpha;
         }
     }
+    /// A translucent quad through four corners, given as `quad` orders its own: around the
+    /// shape from the bottom left to the top left.
+    pub fn alpha_corners(&mut self, corners: [[f32; 2]; 4], color: [f32; 3], alpha: f32) {
+        let start = self.mesh.vertices.len();
+        self.alpha([0.; 4], color, alpha);
+        for (vertex, [x, y]) in self.mesh.vertices[start..].iter_mut().zip(corners) {
+            vertex.position = [x * self.scale, y * self.scale, 0.];
+        }
+    }
     pub fn width(&self, text: &str) -> f32 {
         let mut chars = text.chars();
         let mut width = 0.;
