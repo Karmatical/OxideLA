@@ -38,8 +38,15 @@ zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
 
 base64 = "0.22"
 url = "2"
+tcpmodem = { path = "../tcpmodem" }
 # std's Instant and SystemTime natively; the browser's clock on the web, where std's panic.
 web-time = "1.1"
+lewton = "0.10.2"
+
+# Sound output (src/visuals/effects.rs), not built for Android: cpal's Android
+# backend links AAudio, which predates our API 19 floor.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rodio = "0.21.1"
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 ureq = { version = "3", default-features = false, features = ["rustls"] }

@@ -207,7 +207,7 @@ impl App {
     /// Leave the missing-textures screen once textures exist: the default pack if it has
     /// arrived (downloading it again when `download` is set), else the first added pack with
     /// its own terrain. Returns whether the game can continue.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub(super) fn retry_textures(&mut self, download: bool) -> Result<bool> {
         if download && let Err(error) = assets::default_textures::ensure(settings::offline()) {
             self.gui.textures_problem = format!("{error:#}");
@@ -240,6 +240,10 @@ impl App {
         Ok(true)
     }
     #[cfg(target_arch = "wasm32")]
+    pub(super) fn retry_textures(&mut self, _download: bool) -> Result<bool> {
+        Ok(false)
+    }
+    #[cfg(target_os = "android")]
     pub(super) fn retry_textures(&mut self, _download: bool) -> Result<bool> {
         Ok(false)
     }

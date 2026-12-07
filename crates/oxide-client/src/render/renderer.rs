@@ -893,12 +893,19 @@ impl Renderer {
 
     pub fn set_render_scale(&mut self, percent: u8) {
         self.render_scale = percent;
-        if percent == 100 || self.anaglyph {
+        // Android flips the whole frame in the upscale pass, so the offscreen
+        // target has to exist even at 100%.
+        if (percent == 100 && !cfg!(target_os = "android")) || self.anaglyph {
             self.scaled_scene = None;
             return;
         }
-        let scale = |dimension: u32| ((dimension * u32::from(percent)) / 100).max(1);
-        let size = (scale(self.size.0), scale(self.size.1));
+        #[cfg(target_os = "android")]
+        let size = self.size;
+        #[cfg(not(target_os = "android"))]
+        let size = {
+            let scale = |dimension: u32| ((dimension * u32::from(percent)) / 100).max(1);
+            (scale(self.size.0), scale(self.size.1))
+        };
         if let Some(scene) = &mut self.scaled_scene {
             scene.resize(&self.device, self.format, size);
         } else {

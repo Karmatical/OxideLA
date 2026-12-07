@@ -61,7 +61,9 @@ fn terrain_light(shade: f32, tile: u32) -> TerrainLight {
     let sample3 = (samples >> 24u) & 255u;
     let sky3 = sample3 & 15u;
     index |= max(sample3 >> 4u, sky3 - min(sky3, darkness)) << 12u;
-    let lit = textureLoad(light_table, vec2<i32>(i32(index & 511u), i32(index >> 9u)), 0).r;
+    // Adreno 305 returns black for texelFetch on this texture, so sample it.
+    let lit = textureSampleLevel(light_table, atlas_sampler,
+        (vec2<f32>(f32(index & 511u), f32(index >> 9u)) + vec2(0.5)) / 512.0, 0.0).r;
     return TerrainLight(lit, tile & 255u);
 }
 
@@ -280,12 +282,15 @@ fn ui_linear(uv: vec2<f32>, layer: i32) -> vec4<f32> {
 }
 
 fn minimap_texel(source: vec2<f32>, side: i32, filtering: bool, texel_pixels: f32) -> vec4<f32> {
+    let side_f = f32(side);
     let pixel = vec2<i32>(floor(source));
     if any(pixel < vec2(0)) || any(pixel >= vec2(side)) {
         return vec4(0.0);
     }
     if !filtering {
-        return textureLoad(minimap_texture, pixel, 0);
+        // Adreno 305 returns black for texelFetch on this texture.
+        return textureSampleLevel(minimap_texture, atlas_sampler,
+            (vec2<f32>(pixel) + vec2(0.5)) / side_f, 0.0);
     }
     // At high zoom, limit the blend across each block boundary to one screen pixel.
     let p = source - 0.5;
@@ -293,10 +298,14 @@ fn minimap_texel(source: vec2<f32>, side: i32, filtering: bool, texel_pixels: f3
     let a = clamp(lo, vec2(0), vec2(side - 1));
     let b = clamp(lo + 1, vec2(0), vec2(side - 1));
     let weight = clamp((fract(p) - 0.5) * max(1.0, texel_pixels) + 0.5, vec2(0.0), vec2(1.0));
-    let top = mix(textureLoad(minimap_texture, a, 0),
-        textureLoad(minimap_texture, vec2(b.x, a.y), 0), weight.x);
-    let bottom = mix(textureLoad(minimap_texture, vec2(a.x, b.y), 0),
-        textureLoad(minimap_texture, b, 0), weight.x);
+    let top = mix(textureSampleLevel(minimap_texture, atlas_sampler,
+            (vec2<f32>(a) + vec2(0.5)) / side_f, 0.0),
+        textureSampleLevel(minimap_texture, atlas_sampler,
+            (vec2<f32>(vec2<i32>(b.x, a.y)) + vec2(0.5)) / side_f, 0.0), weight.x);
+    let bottom = mix(textureSampleLevel(minimap_texture, atlas_sampler,
+            (vec2<f32>(vec2<i32>(a.x, b.y)) + vec2(0.5)) / side_f, 0.0),
+        textureSampleLevel(minimap_texture, atlas_sampler,
+            (vec2<f32>(b) + vec2(0.5)) / side_f, 0.0), weight.x);
     return mix(top, bottom, weight.y);
 }
 

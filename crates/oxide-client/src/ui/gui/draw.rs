@@ -414,7 +414,7 @@ impl Gui {
             vertex.position[0] = ((w / 2.).floor() + 90.) * b.scale + x * cos - y * sin;
             vertex.position[1] = 70. * b.scale + x * sin + y * cos;
         }
-        let version = concat!("[Oxide] v", env!("CARGO_PKG_VERSION"));
+        let version = concat!("[OxideLA] v", env!("CARGO_PKG_VERSION"));
         let copyright = "Not affiliated with Mojang AB";
         b.text("Minecraft Beta 1.7.3", 2., 2., [0.5; 3]);
         b.text(version, 2., h - 10., [0.5; 3]);

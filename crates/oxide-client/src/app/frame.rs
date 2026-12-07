@@ -784,7 +784,7 @@ impl App {
                 && inventory.window.is_none()
                 && self.items.viewer.is_none()
                 && !self.emote_wheel.open;
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(any(target_arch = "wasm32", target_os = "android"))]
             ui.append(touch_ui.unwrap_or_default());
             renderer.replace_ui(&ui, !show_crosshair);
             let mut ui_bytes = ui.upload_bytes();

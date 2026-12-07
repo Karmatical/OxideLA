@@ -369,6 +369,12 @@ impl App {
                 [1.; 3],
                 alpha + 0.15,
             );
+            b.center(
+                "Walk",
+                (origin[0] / scale).round(),
+                (origin[1] / scale).round() - (base / scale).round() - 4.,
+                [1.; 3],
+            );
         }
         b.mesh
     }

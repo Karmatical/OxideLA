@@ -3,6 +3,7 @@ use super::depth_texture;
 pub(super) struct ScaledScene {
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    vertex_buffer: wgpu::Buffer,
     pub size: (u32, u32),
     pub color: wgpu::TextureView,
     pub depth: wgpu::TextureView,
@@ -15,6 +16,13 @@ impl ScaledScene {
             label: Some("World upscale shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("scene_scale.wgsl").into()),
         });
+        // On Android the surface is presented upside down and wgpu has no surface
+        // transform, so the whole frame is rotated 180° in this pass.
+        let fragment_entry = if cfg!(all(target_os = "android", not(debug_assertions))) {
+            "fs_flip"
+        } else {
+            "fs"
+        };
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("World upscale"),
             layout: None,
@@ -22,14 +30,22 @@ impl ScaledScene {
                 module: &shader,
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
-                buffers: &[],
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 8,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x2,
+                        offset: 0,
+                        shader_location: 0,
+                    }],
+                })],
             },
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs"),
+                entry_point: Some(fragment_entry),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -45,10 +61,24 @@ impl ScaledScene {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        // Some GL drivers (Adreno 305) reject draw calls with no enabled vertex
+        // attribute, so the fullscreen triangle is stored in a real buffer.
+        let vertex_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Upscale vertex buffer"),
+            size: 6 * 4,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        {
+            let mut view = vertex_buffer.slice(..).get_mapped_range_mut().unwrap();
+            view.copy_from_slice(bytemuck::cast_slice(&[-1.0f32, -1.0, 3.0, -1.0, -1.0, 3.0]));
+        }
+        vertex_buffer.unmap();
         let (color, depth, bindings) = Self::targets(device, format, size, &pipeline, &sampler);
         Self {
             pipeline,
             sampler,
+            vertex_buffer,
             size,
             color,
             depth,
@@ -122,6 +152,7 @@ impl ScaledScene {
         });
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bindings, &[]);
+        pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.draw(0..3, 0..1);
     }
 }

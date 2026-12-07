@@ -389,11 +389,19 @@ impl Renderer {
         }
         #[cfg(not(debug_assertions))]
         self.encode_native_scene(encoder, view);
+        // On Android the upscale (which flips the frame) runs after the HUD so the
+        // menus and HUD are rotated with the world.
+        #[cfg(all(target_os = "android", not(debug_assertions)))]
+        let hud_view = self
+            .active_scaled_scene()
+            .map_or(view, |scene| &scene.color);
+        #[cfg(not(all(target_os = "android", not(debug_assertions))))]
+        let hud_view = view;
         if self.hud.count > 0 || self.crosshair.count > 0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("HUD"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
+                    view: hud_view,
                     resolve_target: None,
                     depth_slice: None,
                     ops: wgpu::Operations {
@@ -409,11 +417,17 @@ impl Renderer {
             pass.set_pipeline(&self.crosshair_pipeline);
             draw_dynamic(&mut pass, &self.crosshair);
         }
+        #[cfg(all(target_os = "android", not(debug_assertions)))]
+        if let Some(scaled) = self.active_scaled_scene() {
+            scaled.upscale(encoder, view);
+        }
     }
 
     fn encode_native_scene(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
         if let Some(scaled) = self.active_scaled_scene() {
             self.encode_scene(encoder, &scaled.color, &self.bindings, &scaled.depth);
+            // Android defers the (flipping) upscale until after the HUD.
+            #[cfg(not(all(target_os = "android", not(debug_assertions))))]
             scaled.upscale(encoder, view);
             return;
         }

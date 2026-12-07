@@ -14,7 +14,7 @@
             android:name="android.app.NativeActivity"
             android:label="Oxide"
             android:exported="true"
-            android:screenOrientation="portrait"
+            android:screenOrientation="reverseLandscape"
             android:configChanges="orientation|keyboardHidden|screenSize">
             <meta-data android:name="android.app.lib_name" android:value="main" />
             <intent-filter>

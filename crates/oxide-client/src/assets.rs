@@ -11,7 +11,7 @@ use serde_json::Value;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bundled_packs;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub mod default_textures;
 
 #[derive(Clone)]
@@ -87,7 +87,7 @@ impl Default for UiAssets {
                         Rgba(if edge {
                             [100, 100, 100, 255]
                         } else {
-                            [20, 20, 20, 200]
+                            [20, 20, 20, 255]
                         }),
                     );
                 }
@@ -182,6 +182,11 @@ impl Default for UiAssets {
                     Rgba([0, 0, 0, ((1. - r).max(0.).powi(2) * 255.) as u8]),
                 );
             }
+        }
+        // Preview fallback: the cloud texture must be white and opaque, otherwise
+        // the clouds vanish on platforms without a downloaded default pack.
+        for pixel in layers[11].pixels_mut() {
+            *pixel = Rgba([255, 255, 255, 255]);
         }
         Self {
             layers,
@@ -647,7 +652,7 @@ impl Atlas {
     }
 
     /// The downloaded default pack, or the built-in fallbacks marked as missing textures.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     fn base() -> Self {
         Self::default_pack().unwrap_or_else(|error| {
             eprintln!("Default textures unavailable: {error:#}");
@@ -658,8 +663,17 @@ impl Atlas {
         })
     }
 
+    /// Android has no downloaded default pack: start from the preview atlas.
+    #[cfg(target_os = "android")]
+    fn base() -> Self {
+        let mut atlas = Self::preview();
+        atlas.source = "no textures (android)".into();
+        atlas.missing_textures = true;
+        atlas
+    }
+
     // Never part of the web build, which reads the player's own jar.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     fn default_pack() -> Result<Self> {
         ensure!(
             default_textures::ready(),

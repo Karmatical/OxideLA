@@ -238,7 +238,7 @@ fn run(
     hud::set_gui_scale(saved.gui_scale);
     settings::set_offline(options.offline);
     // The "Default" texture pack lives in the data folder, fetched on first launch.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     let texture_problem = if options.preview_colors {
         String::new()
     } else {
@@ -251,6 +251,8 @@ fn run(
         }
     };
     #[cfg(target_arch = "wasm32")]
+    let texture_problem = String::new();
+    #[cfg(target_os = "android")]
     let texture_problem = String::new();
     #[cfg(not(target_arch = "wasm32"))]
     let base_atlas = Atlas::load(options.assets.as_deref(), options.preview_colors)?;
