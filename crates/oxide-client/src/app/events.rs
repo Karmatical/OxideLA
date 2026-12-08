@@ -86,7 +86,11 @@ impl ApplicationHandler for App {
             }
             // A jar dropped on Oxide Settings has the pets' textures.
             #[cfg(not(target_arch = "wasm32"))]
-            WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::OxideSettings => {
+            WindowEvent::DroppedFile(path)
+                if self.gui.screen == gui::Screen::OxideSettings
+                    || (self.gui.screen == gui::Screen::Options
+                        && self.gui.options_tab == gui::OXIDE_TAB) =>
+            {
                 self.import_pet_textures(&path);
             }
             WindowEvent::DroppedFile(path) if self.gui.screen == gui::Screen::Singleplayer => {

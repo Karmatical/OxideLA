@@ -19,7 +19,8 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
     };
     #[cfg(debug_assertions)]
     if screen == Screen::Shaders {
-        shader_buttons(gui, &mut add, w, h);
+        options_nav_buttons(gui, &mut add, w, h);
+        options_panel_buttons(gui, &mut add, w, h);
         return b;
     }
     if gui.pending_link.is_some() {
@@ -78,11 +79,18 @@ pub(super) fn buttons(gui: &Gui, w: f32, h: f32) -> Vec<Button> {
         ),
         Screen::MissingTextures => missing_textures_buttons(&mut add, w, h),
         Screen::Pause => pause_buttons(gui, &mut add, w, h),
-        Screen::Options
-        | Screen::VideoSettings
-        | Screen::MultiplayerSettings
-        | Screen::OxideSettings
-        | Screen::Performance => settings_buttons(gui, &mut add, w, h),
+        Screen::Options => {
+            options_nav_buttons(gui, &mut add, w, h);
+            options_panel_buttons(gui, &mut add, w, h);
+        }
+        Screen::Performance => {
+            options_nav_buttons(gui, &mut add, w, h);
+            options_panel_buttons(gui, &mut add, w, h);
+        }
+        Screen::TouchLayout => touch_layout_buttons(&mut add, w, h),
+        Screen::VideoSettings | Screen::MultiplayerSettings | Screen::OxideSettings => {
+            settings_buttons(gui, &mut add, w, h)
+        }
         Screen::Waypoints => waypoints_buttons(gui, &mut add, w, h),
         Screen::AddWaypoint => add_waypoint_buttons(gui, &mut add, w, h),
         Screen::LogoText => {
@@ -427,6 +435,244 @@ fn pause_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         },
         true,
         Action::Disconnect,
+    );
+}
+
+/// The controls the layout editor moves, in its order: six buttons, then the stick.
+pub(super) const EDITOR_CONTROLS: [&str; 7] = [
+    "Jump",
+    "Sneak",
+    "Mine",
+    "Use",
+    "Inventory",
+    "Pause",
+    "Walk",
+];
+
+/// Where the touch controls sit in the layout editor, in GUI pixels. It uses the
+/// same units as the game's GUI-scaled layout, so saved offsets line up.
+pub(super) fn editor_rects(
+    (width, height): (f32, f32),
+    offsets: &[[f32; 2]; 7],
+) -> [[f32; 4]; 7] {
+    let (edge, size, gap) = (16., 64., 12.);
+    let (top, floor) = ([104., 36.], height - 50.);
+    let (right, inner) = (width - edge - size, width - edge - 2. * size - gap);
+    let mut rects = [
+        [right, floor - size, size, size],
+        [inner, floor - size, size, size],
+        [right, floor - 2. * size - gap, size, size],
+        [inner, floor - 2. * size - gap, size, size],
+        [edge + top[0] + gap, edge, top[0], top[1]],
+        [edge, edge, top[0], top[1]],
+        // The stick: a ring around the place the thumb starts from.
+        [edge, floor - 128., 128., 128.],
+    ];
+    for (rect, offset) in rects.iter_mut().zip(offsets) {
+        rect[0] += offset[0];
+        rect[1] += offset[1];
+    }
+    rects
+}
+
+/// The left column of the Options screen: the title, a button per category and Done.
+pub(super) fn options_nav(w: f32, h: f32) -> [f32; 4] {
+    let width = (w * 0.3).clamp(88., 112.);
+    [6., 6., width, h - 12.]
+}
+
+/// The right column: the chosen category's settings.
+pub(super) fn options_panel(w: f32, h: f32) -> [f32; 4] {
+    let [x, y, width, height] = options_nav(w, h);
+    let left = x + width + 6.;
+    [left, y, w - left - 6., height]
+}
+
+/// How many setting rows fit under the panel's header.
+pub(super) fn options_visible_rows(h: f32) -> usize {
+    ((h - 12. - 30. - 6.) / 24.).floor().max(1.) as usize
+}
+
+/// How many category buttons fit in the left column.
+pub(super) fn options_nav_visible(h: f32) -> usize {
+    ((h - 12. - 30. - 30.) / 27.).floor().max(1.) as usize
+}
+
+/// Every row the right-hand panel offers, before scrolling.
+fn options_rows(gui: &Gui) -> Vec<(String, Action)> {
+    use crate::settings::Setting;
+    let mut rows = Vec::new();
+    fn add_setting(rows: &mut Vec<(String, Action)>, gui: &Gui, setting: crate::settings::Setting) {
+        let action = if setting == crate::settings::Setting::SmoothLighting {
+            Action::ToggleSmoothLighting
+        } else {
+            Action::Change(setting)
+        };
+        rows.push((gui.options.label(setting), action));
+    }
+    match gui.screen {
+        Screen::Performance => {
+            for setting in Setting::PERFORMANCE {
+                add_setting(&mut rows, gui, setting);
+            }
+            add_setting(&mut rows, gui, Setting::GraphicsQuality);
+        }
+        #[cfg(debug_assertions)]
+        Screen::Shaders => {
+            let menu = &gui.debug_shaders;
+            for (index, entry) in menu.entries.iter().enumerate() {
+                let label = if entry.name.chars().count() > 32 {
+                    format!("{}...", entry.name.chars().take(29).collect::<String>())
+                } else {
+                    entry.name.clone()
+                };
+                rows.push((label, Action::ShaderSelect(index)));
+            }
+            rows.push(("Off".into(), Action::ShaderOff));
+            rows.push(("Reload".into(), Action::ShaderReload));
+            rows.push(("< Previous page".into(), Action::ShaderPage(false)));
+            rows.push(("Next page >".into(), Action::ShaderPage(true)));
+            rows.push(("Refresh".into(), Action::ShaderRefresh));
+        }
+        Screen::Options => match gui.options_tab {
+            GENERAL_TAB => {
+                add_setting(&mut rows, gui, Setting::Difficulty);
+                add_setting(&mut rows, gui, Setting::Fov);
+            }
+            TOUCH_TAB => {
+                add_setting(&mut rows, gui, Setting::TouchSensitivity);
+                rows.push(("Change Layout...".into(), Action::TouchLayout));
+            }
+            SOUNDS_TAB => {
+                add_setting(&mut rows, gui, Setting::Music);
+                add_setting(&mut rows, gui, Setting::Sound);
+            }
+            VIDEO_TAB => {
+                add_setting(&mut rows, gui, Setting::CloudHeight);
+                add_setting(&mut rows, gui, Setting::HandFov);
+                add_setting(&mut rows, gui, Setting::Brightness);
+                rows.push(("Performance...".into(), Action::Performance));
+                #[cfg(debug_assertions)]
+                rows.push(("Shaders...".into(), Action::Shaders));
+                add_setting(&mut rows, gui, Setting::SmoothZoom);
+                add_setting(&mut rows, gui, Setting::Graphics);
+                add_setting(&mut rows, gui, Setting::RenderDistance);
+                add_setting(&mut rows, gui, Setting::SmoothLighting);
+                add_setting(&mut rows, gui, Setting::Anaglyph);
+                add_setting(&mut rows, gui, Setting::ViewBobbing);
+            }
+            OXIDE_TAB => {
+                for setting in Setting::OXIDE {
+                    add_setting(&mut rows, gui, setting);
+                }
+                rows.push(("Edit 3D Logo Text...".into(), Action::EditLogoText));
+                rows.push(("Minimap Settings...".into(), Action::MinimapSettings));
+                rows.push(("HowManyItems...".into(), Action::ItemsSettings));
+                rows.push(("Credits...".into(), Action::Credits));
+                rows.push(("Pet Name...".into(), Action::EditPetName));
+            }
+            _ => {
+                for setting in Setting::MULTIPLAYER {
+                    add_setting(&mut rows, gui, setting);
+                }
+                add_setting(&mut rows, gui, Setting::DisableOsmCosmetics);
+                rows.push((
+                    if gui.appearance_cache_busy {
+                        "Clearing Cache...".into()
+                    } else {
+                        "Clear Skin/Cloak Cache".into()
+                    },
+                    Action::ClearAppearanceCache,
+                ));
+            }
+        },
+        _ => {}
+    }
+    rows
+}
+
+pub(super) fn options_row_count(gui: &Gui) -> usize {
+    options_rows(gui).len()
+}
+
+fn options_nav_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
+    let [x, y, width, height] = options_nav(w, h);
+    let tab_height = 24.;
+    let gap = 3.;
+    let visible = options_nav_visible(h);
+    let start = gui
+        .options_nav_scroll
+        .min(OPTIONS_TABS.len().saturating_sub(visible));
+    for (row, (index, label)) in OPTIONS_TABS.iter().enumerate().skip(start).take(visible).enumerate()
+    {
+        add(
+            [
+                x + 4.,
+                y + 30. + row as f32 * (tab_height + gap),
+                width - 8.,
+                tab_height,
+            ],
+            label,
+            true,
+            Action::OptionsTab(index),
+        );
+    }
+    add(
+        [x + 4., y + height - 26., width - 8., 22.],
+        "Done",
+        true,
+        Action::SettingsDone,
+    );
+}
+
+/// The Back button across the top of a subcategory's panel.
+fn options_back_button(add: &mut Add<'_>, w: f32, h: f32) {
+    let [x, y, width, _] = options_panel(w, h);
+    add(
+        [x + 4., y + 4., width - 8., 18.],
+        "< Back",
+        true,
+        Action::SettingsDone,
+    );
+}
+
+fn options_panel_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
+    if !matches!(gui.screen, Screen::Options) {
+        options_back_button(add, w, h);
+    }
+    let [x, y, width, _] = options_panel(w, h);
+    let rows = options_rows(gui);
+    let visible = options_visible_rows(h);
+    let start = gui.options_scroll.min(rows.len().saturating_sub(visible));
+    #[cfg(debug_assertions)]
+    let shaders_busy = gui.screen.is_shaders() && gui.debug_shaders.busy();
+    #[cfg(not(debug_assertions))]
+    let shaders_busy = false;
+    for (row, (label, action)) in rows.iter().skip(start).take(visible).enumerate() {
+        let enabled = !matches!(action, Action::ClearAppearanceCache if gui.appearance_cache_busy)
+            && !shaders_busy;
+        add(
+            [x + 6., y + 30. + row as f32 * 24., width - 12., 20.],
+            label,
+            enabled,
+            *action,
+        );
+    }
+}
+
+fn touch_layout_buttons(add: &mut Add<'_>, w: f32, h: f32) {
+    // Below the controls, clear of Jump, Mine and the stick.
+    add(
+        [w / 2. - 110., h - 26., 100., 20.],
+        "Reset",
+        true,
+        Action::TouchLayoutReset,
+    );
+    add(
+        [w / 2. + 10., h - 26., 100., 20.],
+        "Done",
+        true,
+        Action::TouchLayoutDone,
     );
 }
 
@@ -944,59 +1190,6 @@ fn statistics_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
         !gui.stats.items.is_empty(),
         Action::StatsTab(2),
     );
-}
-
-#[cfg(debug_assertions)]
-fn shader_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
-    let x = w / 2. - 100.;
-    let menu = &gui.debug_shaders;
-    let busy = menu.busy();
-    for (index, entry) in menu
-        .entries
-        .iter()
-        .enumerate()
-        .skip(menu.page * crate::debug_shaders::PAGE_ROWS)
-        .take(crate::debug_shaders::PAGE_ROWS)
-    {
-        let row = index % crate::debug_shaders::PAGE_ROWS;
-        let label = if entry.name.chars().count() > 42 {
-            format!("{}...", entry.name.chars().take(39).collect::<String>())
-        } else {
-            entry.name.clone()
-        };
-        add(
-            [w / 2. - 150., 88. + row as f32 * 24., 300., 20.],
-            &label,
-            !busy,
-            Action::ShaderSelect(index),
-        );
-    }
-    add([x, h - 76., 98., 20.], "Off", true, Action::ShaderOff);
-    add(
-        [x + 102., h - 76., 98., 20.],
-        "Reload",
-        !busy && menu.active.is_some(),
-        Action::ShaderReload,
-    );
-    add(
-        [x, h - 52., 46., 20.],
-        "<",
-        !busy && menu.page > 0,
-        Action::ShaderPage(false),
-    );
-    add(
-        [x + 50., h - 52., 100., 20.],
-        "Refresh",
-        !busy,
-        Action::ShaderRefresh,
-    );
-    add(
-        [x + 154., h - 52., 46., 20.],
-        ">",
-        !busy && (menu.page + 1) * crate::debug_shaders::PAGE_ROWS < menu.entries.len(),
-        Action::ShaderPage(true),
-    );
-    add([x, h - 28., 200., 20.], "Done", true, Action::SettingsDone);
 }
 
 fn minimap_buttons(

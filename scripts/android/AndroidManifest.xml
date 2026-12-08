@@ -9,12 +9,17 @@
 
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
 
-    <application android:label="Oxide" android:hasCode="false">
+    <!-- The OxideLA userdata folder (saves, texturepacks, options) lives in shared
+         storage. Android 4 grants this at install time; later releases ignore it. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+
+    <application android:label="Oxide" android:icon="@mipmap/ic_launcher" android:hasCode="false">
         <activity
             android:name="android.app.NativeActivity"
             android:label="Oxide"
+            android:icon="@mipmap/ic_launcher"
             android:exported="true"
-            android:screenOrientation="reverseLandscape"
+            android:screenOrientation="landscape"
             android:configChanges="orientation|keyboardHidden|screenSize">
             <meta-data android:name="android.app.lib_name" android:value="main" />
             <intent-filter>

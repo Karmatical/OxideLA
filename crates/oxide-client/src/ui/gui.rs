@@ -10,6 +10,21 @@ const SERVER_LIST_TOP: f32 = 28.;
 const SERVER_ROW_HEIGHT: f32 = 33.;
 const SERVER_DETAILS_HEIGHT: f32 = 90.;
 const SERVER_DETAIL_LINES: usize = 6;
+/// Options' left-hand categories, in the order the player sees them.
+pub const OPTIONS_TABS: [&str; 6] = [
+    "General",
+    "Touch",
+    "Sounds",
+    "Video",
+    "Oxide",
+    "Multiplayer",
+];
+pub const GENERAL_TAB: usize = 0;
+pub const TOUCH_TAB: usize = 1;
+pub const SOUNDS_TAB: usize = 2;
+pub const VIDEO_TAB: usize = 3;
+pub const OXIDE_TAB: usize = 4;
+pub const MULTIPLAYER_TAB: usize = 5;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Game,
@@ -23,6 +38,8 @@ pub enum Screen {
     Saving,
     Pause,
     Options,
+    /// Dragging the floating touch controls where the player wants them.
+    TouchLayout,
     VideoSettings,
     MultiplayerSettings,
     #[cfg(debug_assertions)]
@@ -149,6 +166,11 @@ pub enum Action {
     Disconnect,
     Cancel,
     Options,
+    /// One of the Options screen's left-hand categories.
+    OptionsTab(usize),
+    TouchLayout,
+    TouchLayoutDone,
+    TouchLayoutReset,
     VideoSettings,
     MultiplayerSettings,
     #[cfg(debug_assertions)]
@@ -275,6 +297,16 @@ pub struct Gui {
     pub name_focus: bool,
     pub scroll: usize,
     pub options_parent: Screen,
+    /// The left-hand category Options shows: General, Touch, Sounds, Video, Oxide,
+    /// Multiplayer.
+    pub options_tab: usize,
+    /// The first row shown in Options' right-hand panel, and its left-hand column.
+    pub options_scroll: usize,
+    pub options_nav_scroll: usize,
+    /// The touch control being dragged in the layout editor, and where it was grabbed.
+    pub layout_drag: Option<(usize, [f32; 2])>,
+    /// A finger dragging the options panel's list, at its last height.
+    pub options_drag: Option<f32>,
     pub minimap_parent: Screen,
     pub minimap_access: Option<crate::minimap::Access>,
     pub waypoint_parent: Screen,
@@ -366,6 +398,7 @@ impl Gui {
                     && (self.pack_parent != Screen::Options || self.options_parent != Screen::Main)
             }
             Screen::Options
+            | Screen::TouchLayout
             | Screen::VideoSettings
             | Screen::MultiplayerSettings
             | Screen::OxideSettings
@@ -387,24 +420,35 @@ impl Gui {
     pub fn open_options(&mut self) {
         self.options_parent = self.screen;
         self.screen = Screen::Options;
+        self.options_scroll = 0;
+        self.layout_drag = None;
+        self.options_drag = None;
+    }
+    /// Opens one of Options' left-hand categories.
+    pub fn options_category(&mut self, tab: usize) {
+        self.options_tab = tab.min(OPTIONS_TABS.len() - 1);
+        self.options_scroll = 0;
+        self.screen = Screen::Options;
     }
     pub fn settings_back(&mut self) {
-        if self.screen.is_shaders() {
-            self.screen = Screen::VideoSettings;
-            return;
-        }
-        self.screen = if matches!(
-            self.screen,
-            Screen::VideoSettings
-                | Screen::MultiplayerSettings
-                | Screen::OxideSettings
-                | Screen::Performance
-                | Screen::Controls
-        ) {
+        self.screen = if self.screen.is_shaders()
+            || matches!(
+                self.screen,
+                Screen::VideoSettings
+                    | Screen::MultiplayerSettings
+                    | Screen::OxideSettings
+                    | Screen::Performance
+                    | Screen::Controls
+                    | Screen::TouchLayout
+            )
+        {
             Screen::Options
         } else {
             self.options_parent
         };
+        self.options_scroll = 0;
+        self.layout_drag = None;
+        self.options_drag = None;
     }
     pub fn edit_logo_text(&mut self) {
         self.screen = Screen::LogoText;
@@ -422,7 +466,8 @@ impl Gui {
             self.options.pet_name = crate::pet::clean_name(&self.input);
         }
         self.input.clear();
-        self.screen = Screen::OxideSettings;
+        self.screen = Screen::Options;
+        self.options_tab = OXIDE_TAB;
         self.focus(false);
     }
     pub fn finish_logo_text(&mut self, save: bool) {
@@ -430,7 +475,8 @@ impl Gui {
             self.options.classic_logo_text = crate::settings::logo_text(&self.input);
         }
         self.input.clear();
-        self.screen = Screen::OxideSettings;
+        self.screen = Screen::Options;
+        self.options_tab = OXIDE_TAB;
         self.focus(false);
     }
     pub fn new(main: bool) -> Self {
@@ -466,6 +512,11 @@ impl Gui {
             name_focus: false,
             scroll: 0,
             options_parent: Screen::Main,
+            options_tab: 0,
+            options_scroll: 0,
+            options_nav_scroll: 0,
+            layout_drag: None,
+            options_drag: None,
             minimap_parent: Screen::Main,
             minimap_access: None,
             waypoint_parent: Screen::Game,
@@ -561,7 +612,10 @@ fn draw_button(
     if let Some(value) = slider {
         let offset = value * (bw - 8.);
         // GuiSlider.mouseDragged: truncate the thumb's offset to a GUI pixel.
-        let knob = x + if button.action == Action::Change(Setting::Sensitivity) {
+        let knob = x + if matches!(
+            button.action,
+            Action::Change(Setting::Sensitivity | Setting::TouchSensitivity)
+        ) {
             offset.trunc()
         } else {
             offset

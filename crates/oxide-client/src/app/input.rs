@@ -223,7 +223,8 @@ impl App {
     fn scroll_list(&mut self, delta: MouseScrollDelta) {
         let amount = wheel_notches(delta);
         let size = self.window.as_ref().unwrap().inner_size();
-        self.gui.wheel(amount, (size.width, size.height));
+        self.gui
+            .wheel(amount, (size.width, size.height), self.cursor);
     }
 
     fn scroll_chat(&mut self, delta: MouseScrollDelta) {

@@ -265,32 +265,34 @@ impl Gui {
     }
     /// Ends the drag and reports whether this slider saves on release.
     pub fn release_slider(&mut self) -> bool {
-        self.active_slider
-            .take()
-            .is_some_and(|(setting, _)| setting != Setting::Sensitivity)
+        self.active_slider.take().is_some_and(|(setting, _)| {
+            !matches!(setting, Setting::Sensitivity | Setting::TouchSensitivity)
+        })
     }
     pub fn cancel_sensitivity_drag(&mut self) {
-        if matches!(self.active_slider, Some((Setting::Sensitivity, _))) {
+        if matches!(self.active_slider, Some((Setting::Sensitivity | Setting::TouchSensitivity, _))) {
             self.active_slider = None;
         }
     }
     pub fn sample_sensitivity_drag(&mut self, cursor: [f32; 2], size: (u32, u32)) {
         // GuiSlider.mouseDragged: sample the current pointer as the button is drawn.
-        if let Some((Setting::Sensitivity, rect)) = self.active_slider {
+        if let Some((setting @ (Setting::Sensitivity | Setting::TouchSensitivity), rect)) =
+            self.active_slider
+        {
             if self.screen != Screen::Options {
                 self.active_slider = None;
                 return;
             }
             let x = sensitivity_pointer(cursor, size, gui_size(size).1)[0];
             self.options
-                .set_slider(Setting::Sensitivity, slider_position(x, rect));
+                .set_slider(setting, slider_position(x, rect));
         }
     }
     pub fn drag_slider(&mut self, cursor: [f32; 2], size: (u32, u32)) -> bool {
         let Some((setting, rect)) = self.active_slider else {
             return false;
         };
-        if setting == Setting::Sensitivity {
+        if matches!(setting, Setting::Sensitivity | Setting::TouchSensitivity) {
             return false;
         }
         let scale = gui_size(size).0;
@@ -369,20 +371,43 @@ impl Gui {
         if self.screen == Screen::DirectConnect {
             self.focus(false);
         }
-        let (button, mouse) = buttons(self, w, h).into_iter().find_map(|button| {
-            let mouse = if button.action == Action::Change(Setting::Sensitivity) {
+        // The layout editor grabs a control before any button under the pointer does.
+        if self.screen == Screen::TouchLayout {
+            let base = layout::editor_rects((w, h), &[[0.; 2]; 7]);
+            let rects = layout::editor_rects((w, h), &self.options.touch_offsets());
+            if let Some(index) = rects.iter().position(|rect| inside(p, *rect)) {
+                self.layout_drag = Some((index, [p[0] - base[index][0], p[1] - base[index][1]]));
+                return None;
+            }
+            self.layout_drag = None;
+        }
+        let found = buttons(self, w, h).into_iter().find_map(|button| {
+            let mouse = if matches!(
+                button.action,
+                Action::Change(Setting::Sensitivity | Setting::TouchSensitivity)
+            ) {
                 sensitivity_pointer(cursor, size, (w, h))
             } else {
                 p
             };
             (button.enabled && inside(mouse, button.rect)).then_some((button, mouse))
-        })?;
+        });
+        let Some((button, mouse)) = found else {
+            // Bare panel: a finger here scrolls the list.
+            if (matches!(self.screen, Screen::Options | Screen::Performance)
+                || self.screen.is_shaders())
+                && inside(p, layout::options_panel(w, h))
+            {
+                self.options_drag = Some(p[1]);
+            }
+            return None;
+        };
         if let Action::Change(setting) = button.action
             && self.options.slider(setting).is_some()
         {
             self.active_slider = Some((setting, button.rect));
             let value = slider_position(mouse[0], button.rect);
-            let value = if setting == Setting::Sensitivity {
+            let value = if matches!(setting, Setting::Sensitivity | Setting::TouchSensitivity) {
                 value
             } else {
                 (value * 10000.).round() / 10000.
@@ -410,6 +435,33 @@ impl Gui {
     pub fn drag(&mut self, cursor: [f32; 2], size: (u32, u32)) {
         let (scale, (w, h)) = gui_size(size);
         let p = cursor.map(|v| v / scale);
+        if self.screen == Screen::TouchLayout
+            && let Some((index, grab)) = self.layout_drag
+        {
+            let base = layout::editor_rects((w, h), &[[0.; 2]; 7]);
+            let [_, _, width, height] = base[index];
+            let x = (p[0] - grab[0]).clamp(0., (w - width).max(0.));
+            let y = (p[1] - grab[1]).clamp(18., (h - height).max(18.));
+            let offsets = &mut self.options.touch_layout;
+            offsets.resize(7, [0.; 2]);
+            offsets[index] = [x - base[index][0], y - base[index][1]];
+            return;
+        }
+        if let Some(last) = self.options_drag {
+            let delta = last - p[1];
+            if delta.abs() >= 12. {
+                let steps = (delta.abs() / 24.).floor().max(1.) as usize;
+                let max = layout::options_row_count(self)
+                    .saturating_sub(layout::options_visible_rows(h));
+                self.options_scroll = if delta > 0. {
+                    (self.options_scroll + steps).min(max)
+                } else {
+                    self.options_scroll.saturating_sub(steps)
+                };
+                self.options_drag = Some(p[1]);
+            }
+            return;
+        }
         match self.screen {
             Screen::Singleplayer => {
                 let l = crate::menus::Layout::worlds(w, h, self.world_rows.len());
@@ -434,10 +486,36 @@ impl Gui {
             list.release();
         }
         self.map.release();
+        self.layout_drag = None;
+        self.options_drag = None;
     }
     /// The wheel scrolls the world and statistics lists (Beta's only dragged).
-    pub fn wheel(&mut self, notches: f32, size: (u32, u32)) {
-        let (_, (w, h)) = gui_size(size);
+    pub fn wheel(&mut self, notches: f32, size: (u32, u32), cursor: [f32; 2]) {
+        let (scale, (w, h)) = gui_size(size);
+        let p = cursor.map(|v| v / scale);
+        let steps = notches.abs().round().max(1.) as usize;
+        if matches!(self.screen, Screen::Options | Screen::Performance)
+            || self.screen.is_shaders()
+        {
+            if inside(p, layout::options_nav(w, h)) {
+                let visible = layout::options_nav_visible(h);
+                let max = OPTIONS_TABS.len().saturating_sub(visible);
+                self.options_nav_scroll = if notches > 0. {
+                    self.options_nav_scroll.saturating_sub(steps).min(max)
+                } else {
+                    (self.options_nav_scroll + steps).min(max)
+                };
+            } else if inside(p, layout::options_panel(w, h)) {
+                let visible = layout::options_visible_rows(h);
+                let max = layout::options_row_count(self).saturating_sub(visible);
+                self.options_scroll = if notches > 0. {
+                    self.options_scroll.saturating_sub(steps).min(max)
+                } else {
+                    (self.options_scroll + steps).min(max)
+                };
+            }
+            return;
+        }
         match self.screen {
             Screen::Singleplayer => {
                 let l = crate::menus::Layout::worlds(w, h, self.world_rows.len());

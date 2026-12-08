@@ -336,11 +336,13 @@ impl App {
         if !matches!(action, Action::SetSlider(..)) {
             let save_on_release = self.gui.release_slider();
             // GuiOptions.actionPerformed: these buttons save the current options.
-            let save_from_options = self.gui.screen == Screen::Options
-                && matches!(
-                    action,
-                    Action::VideoSettings | Action::Controls | Action::SettingsDone
-                );
+            let save_from_options = matches!(
+                self.gui.screen,
+                Screen::Options | Screen::Performance | Screen::TouchLayout
+            ) && matches!(
+                action,
+                Action::VideoSettings | Action::Controls | Action::SettingsDone | Action::TouchLayoutDone
+            );
             if save_on_release || save_from_options {
                 self.persist_options();
             }
@@ -369,6 +371,21 @@ impl App {
                 self.capture(true);
             }
             Action::Options => self.gui.open_options(),
+            Action::OptionsTab(tab) => self.gui.options_category(tab),
+            Action::TouchLayout => {
+                self.gui.layout_drag = None;
+                self.gui.screen = Screen::TouchLayout;
+                self.capture(false);
+            }
+            Action::TouchLayoutDone => {
+                self.gui.layout_drag = None;
+                self.gui.screen = Screen::Options;
+                self.gui.options_tab = gui::TOUCH_TAB;
+            }
+            Action::TouchLayoutReset => {
+                self.gui.layout_drag = None;
+                self.gui.options.reset_touch_layout();
+            }
             Action::VideoSettings => self.gui.screen = Screen::VideoSettings,
             Action::MultiplayerSettings => self.gui.screen = Screen::MultiplayerSettings,
             #[cfg(debug_assertions)]
@@ -465,7 +482,10 @@ impl App {
                 self.gui.appearance_cache_busy = true;
                 self.gui.appearance_cache_notice = "Clearing skin/cloak cache...".into();
             }
-            Action::Performance => self.gui.screen = Screen::Performance,
+            Action::Performance => {
+                self.gui.options_scroll = 0;
+                self.gui.screen = Screen::Performance;
+            }
             Action::Controls => {
                 self.gui.pending_binding = None;
                 self.gui.screen = Screen::Controls;
@@ -743,7 +763,10 @@ impl App {
                 self.gui.pause(own);
             }
             Action::Credits => self.gui.screen = Screen::Credits,
-            Action::CreditsDone => self.gui.screen = Screen::OxideSettings,
+            Action::CreditsDone => {
+                self.gui.screen = Screen::Options;
+                self.gui.options_tab = gui::OXIDE_TAB;
+            }
             Action::OpenCredit(url) => chat_links::open(url)?,
             Action::Quit => {
                 self.leave_game(Screen::Main);
@@ -1081,6 +1104,9 @@ impl App {
             KeyCode::Escape => match self.gui.screen {
                 #[cfg(debug_assertions)]
                 Screen::Shaders => self.menu_action(Action::SettingsDone, event_loop),
+                Screen::Performance | Screen::TouchLayout => {
+                    self.menu_action(Action::SettingsDone, event_loop)
+                }
                 Screen::MultiplayerSettings => self.menu_action(Action::SettingsDone, event_loop),
                 Screen::MinimapSettings
                 | Screen::MinimapDisplay
@@ -1097,7 +1123,6 @@ impl App {
                 Screen::Options
                 | Screen::VideoSettings
                 | Screen::OxideSettings
-                | Screen::Performance
                 | Screen::Controls => {
                     let title = self.gui.options_parent == Screen::Main;
                     self.menu_action(

@@ -111,7 +111,7 @@ fn pet_name_is_typed_with_its_color_codes() {
     gui.finish_pet_name(false);
     assert_eq!(
         (gui.screen, gui.options.pet_name.as_str()),
-        (Screen::OxideSettings, "")
+        (Screen::Options, "")
     );
     gui.edit_pet_name();
     gui.text("&6Sir &bTom");
@@ -213,7 +213,7 @@ fn pack_rows_select_on_click() -> anyhow::Result<()> {
     assert_eq!(controls[1].action, Action::PackDone);
     assert_eq!(controls[1].rect, [164., 192., 150., 20.]);
     gui.release();
-    gui.wheel(-100., (320, 240));
+    gui.wheel(-100., (320, 240), [160., 120.]);
     assert!(gui.list.scrolled > 0.);
     assert!(matches!(gui.click([100.,80.],(320,240)),Some(Action::Select(row)) if row>1));
     Ok(())
@@ -882,32 +882,47 @@ fn controls_match_java_layout() {
 fn cache_clear_disabled_while_working() {
     let mut gui = Gui::new(true);
     gui.open_options();
+    let at = |gui: &Gui, action| {
+        buttons(gui, 320., 240.)
+            .into_iter()
+            .find(|b| b.action == action)
+            .map(|b| [b.rect[0] + b.rect[2] / 2., b.rect[1] + b.rect[3] / 2.])
+            .unwrap()
+    };
+    let difficulty = at(&gui, Action::Change(crate::settings::Setting::Difficulty));
     assert_eq!(
-        gui.click([240., 98.], (320, 240)),
+        gui.click(difficulty, (320, 240)),
         Some(Action::Change(crate::settings::Setting::Difficulty))
     );
-    assert_eq!(
-        gui.click([80., 98.], (320, 240)),
-        Some(Action::SetSlider(crate::settings::Setting::Fov, 0.5))
+    gui.options_category(TOUCH_TAB);
+    let sensitivity = at(
+        &gui,
+        Action::Change(crate::settings::Setting::TouchSensitivity),
     );
-    assert!(gui.release_slider());
     assert_eq!(
-        gui.click([240., 170.], (320, 240)),
-        Some(Action::MultiplayerSettings)
+        gui.click(sensitivity, (320, 240)),
+        Some(Action::SetSlider(
+            crate::settings::Setting::TouchSensitivity,
+            0.5
+        ))
     );
-    gui.screen = Screen::MultiplayerSettings;
+    assert!(!gui.release_slider(), "camera drag applies live and does not save");
+    gui.options_category(MULTIPLAYER_TAB);
+    gui.options_scroll = 3;
+    let cosmetics = at(
+        &gui,
+        Action::Change(crate::settings::Setting::DisableOsmCosmetics),
+    );
     assert_eq!(
-        gui.click([240., 186.], (320, 240)),
+        gui.click(cosmetics, (320, 240)),
         Some(Action::Change(
             crate::settings::Setting::DisableOsmCosmetics
         ))
     );
-    assert_eq!(
-        gui.click([80., 186.], (320, 240)),
-        Some(Action::ClearAppearanceCache)
-    );
+    let cache = at(&gui, Action::ClearAppearanceCache);
+    assert_eq!(gui.click(cache, (320, 240)), Some(Action::ClearAppearanceCache));
     gui.appearance_cache_busy = true;
-    assert_eq!(gui.click([80., 186.], (320, 240)), None);
+    assert_eq!(gui.click(cache, (320, 240)), None);
     let button = buttons(&gui, 320., 240.)
         .into_iter()
         .find(|b| b.action == Action::ClearAppearanceCache)
@@ -915,8 +930,8 @@ fn cache_clear_disabled_while_working() {
     assert_eq!(button.label, "Clearing Cache...");
     assert!(!button.enabled);
     gui.settings_back();
-    assert_eq!(gui.screen, Screen::Options);
-    gui.screen = Screen::OxideSettings;
+    assert_eq!(gui.screen, Screen::Main);
+    gui.options_category(OXIDE_TAB);
     assert!(
         !buttons(&gui, 320., 240.)
             .iter()
@@ -935,20 +950,29 @@ fn settings_menus_fit() {
         Screen::Performance,
     ] {
         gui.screen = screen;
+        gui.options_scroll = if screen == Screen::Performance { 7 } else { 0 };
         let controls = buttons(&gui, 320., 240.);
         if screen == Screen::Options {
-            for (action, x, y) in [
-                (Action::VideoSettings, 5., 136.),
-                (Action::OxideSettings, 165., 136.),
-                (Action::Controls, 5., 160.),
-                (Action::MultiplayerSettings, 165., 160.),
-            ] {
+            // A category button per tab down the left, and its settings on the right.
+            let nav = super::layout::options_nav(320., 240.);
+            let panel = super::layout::options_panel(320., 240.);
+            for (index, label) in super::OPTIONS_TABS.iter().enumerate() {
                 let button = controls
                     .iter()
-                    .find(|button| button.action == action)
+                    .find(|button| button.action == Action::OptionsTab(index))
                     .unwrap();
-                assert_eq!(button.rect, [x, y, 150., 20.]);
-                assert_eq!(gui.click([x + 75., y + 10.], (320, 240)), Some(action));
+                assert_eq!(button.label, *label);
+                assert!(button.rect[0] >= nav[0] && button.rect[0] + button.rect[2] <= nav[0] + nav[2]);
+                assert!(button.rect[1] >= nav[1] && button.rect[1] + button.rect[3] <= nav[1] + nav[3]);
+                assert_eq!(
+                    gui.click([button.rect[0] + 4., button.rect[1] + 4.], (320, 240)),
+                    Some(Action::OptionsTab(index))
+                );
+            }
+            for button in &controls {
+                if button.rect[0] >= panel[0] {
+                    assert!(button.rect[0] + button.rect[2] <= panel[0] + panel[2]);
+                }
             }
         }
         for (index, button) in controls.iter().enumerate() {
@@ -1016,18 +1040,27 @@ fn settings_menus_fit() {
     for parent in [Screen::Main, Screen::Pause] {
         gui.screen = parent;
         gui.open_options();
+        let oxide = buttons(&gui, 320., 240.)
+            .into_iter()
+            .find(|button| button.action == Action::OptionsTab(OXIDE_TAB))
+            .unwrap();
         assert_eq!(
-            gui.click([240., 146.], (320, 240)),
-            Some(Action::OxideSettings)
+            gui.click([oxide.rect[0] + 4., oxide.rect[1] + 4.], (320, 240)),
+            Some(Action::OptionsTab(OXIDE_TAB))
         );
-        gui.screen = Screen::OxideSettings;
+        gui.options_category(OXIDE_TAB);
         assert_eq!(gui.shows_world(), parent == Screen::Pause);
+        let watermark = buttons(&gui, 320., 240.)
+            .into_iter()
+            .find(|button| button.action == Action::Change(Setting::DebugWatermark))
+            .unwrap();
         assert_eq!(
-            gui.click([10., 98.], (320, 240)),
+            gui.click(
+                [watermark.rect[0] + 4., watermark.rect[1] + 4.],
+                (320, 240)
+            ),
             Some(Action::Change(Setting::DebugWatermark))
         );
-        gui.settings_back();
-        assert_eq!(gui.screen, Screen::Options);
         gui.settings_back();
         assert_eq!(gui.screen, parent);
     }
@@ -1067,7 +1100,8 @@ fn logo_editor_works_from_menus() {
         assert_eq!(gui.input, "My Server 173!");
         gui.finish_logo_text(true);
         assert_eq!(gui.options.classic_logo_text, "My Server 173!");
-        assert_eq!(gui.screen, Screen::OxideSettings);
+        assert_eq!(gui.screen, Screen::Options);
+        assert_eq!(gui.options_tab, OXIDE_TAB);
         gui.edit_logo_text();
         gui.select_all();
         gui.text("cancel");
@@ -1225,38 +1259,57 @@ fn performance_controls_fit() {
     use crate::settings::Setting;
     let mut gui = Gui::new(true);
     gui.screen = Screen::Performance;
+    let panel = super::layout::options_panel(320., 240.);
+    let visible = super::layout::options_visible_rows(240.);
+    let rows = super::layout::options_row_count(&gui);
+    assert_eq!(rows, Setting::PERFORMANCE.len() + 1);
+    // The list scrolls to reach the quality slider at the end.
+    gui.options_scroll = rows.saturating_sub(visible);
     let entries = buttons(&gui, 320., 240.);
     let done = entries
         .iter()
         .find(|entry| entry.action == Action::SettingsDone)
         .unwrap();
+    assert!(done.rect[0] < panel[0]);
+    assert!(done.rect[1] + done.rect[3] <= 240.);
     let slider = entries
         .iter()
         .find(|entry| entry.action == Action::Change(Setting::GraphicsQuality))
         .unwrap();
-    assert_eq!(slider.rect[0] + slider.rect[2] / 2., 160.);
-    assert_eq!(slider.rect[2], 310.);
-    assert_eq!(done.rect[0] + done.rect[2] / 2., 160.);
-    assert!(done.rect[1] >= slider.rect[1] + slider.rect[3]);
-    assert!(done.rect[1] + done.rect[3] <= 240.);
-    for (index, setting) in Setting::PERFORMANCE.into_iter().enumerate() {
-        let action = Action::Change(setting);
-        let [x, y, width, height] = entries
-            .iter()
-            .find(|entry| entry.action == action)
-            .unwrap()
-            .rect;
-        assert_eq!(y, performance_grid_top(240.) + (index / 2) as f32 * 24.);
-        assert!(y + height <= slider.rect[1]);
-        assert_eq!(
-            gui.click([x + width / 2., y + height / 2.], (320, 240)),
-            Some(action)
-        );
-    }
+    assert_eq!(slider.rect[0], panel[0] + 6.);
+    assert_eq!(slider.rect[2], panel[2] - 12.);
     assert_eq!(
-        gui.click([160., slider.rect[1] + 10.], (320, 240)),
+        gui.click(
+            [slider.rect[0] + slider.rect[2] / 2., slider.rect[1] + 10.],
+            (320, 240)
+        ),
         Some(Action::SetSlider(Setting::GraphicsQuality, 0.5))
     );
+}
+
+#[test]
+fn performance_rows_scroll() {
+    use crate::settings::Setting;
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::Performance;
+    let visible = super::layout::options_visible_rows(240.);
+    let first = buttons(&gui, 320., 240.)
+        .into_iter()
+        .find(|entry| entry.action == Action::Change(Setting::RenderScale))
+        .unwrap();
+    gui.options_scroll = 4;
+    let scrolled = buttons(&gui, 320., 240.);
+    assert!(
+        !scrolled
+            .iter()
+            .any(|entry| entry.action == Action::Change(Setting::RenderScale))
+    );
+    let later = scrolled
+        .iter()
+        .find(|entry| entry.action == Action::Change(Setting::RenderDistance))
+        .unwrap();
+    assert_eq!(later.rect[1], first.rect[1]);
+    assert!(scrolled.len() + 4 >= visible);
 }
 
 #[test]
@@ -1279,10 +1332,13 @@ fn performance_hover_hints() {
         [x + 3., y + 3.]
     };
     for (w, h) in [(320., 240.), (427., 240.), (640., 480.)] {
-        for setting in Setting::PERFORMANCE
+        let visible = super::layout::options_visible_rows(h);
+        for (index, setting) in Setting::PERFORMANCE
             .into_iter()
             .chain([Setting::GraphicsQuality])
+            .enumerate()
         {
+            gui.options_scroll = (index + 1).saturating_sub(visible);
             let mouse = over(&gui, setting, w, h);
             let ([x, y, width, height], lines) =
                 performance_hint_plate(&gui, &b, w, h, mouse).unwrap();
@@ -1292,6 +1348,7 @@ fn performance_hover_hints() {
             assert!(y > mouse[1] + 17. || y + height < mouse[1] - 3.);
         }
     }
+    gui.options_scroll = 0;
     let size = (320, 240);
     let hovered = over(&gui, Setting::RenderScale, 320., 240.);
     let plain = gui.build(size, [1., 1.], &widths, None).vertices.len();
@@ -1304,7 +1361,9 @@ fn performance_hover_hints() {
         .rect;
     assert!(performance_hint_plate(&gui, &b, 320., 240., [done[0] + 3., done[1] + 3.]).is_none());
     // Dragging the quality slider across the grid shows no hints.
+    gui.options_scroll = 7;
     gui.click(over(&gui, Setting::GraphicsQuality, 320., 240.), size);
+    gui.options_scroll = 0;
     assert!(performance_hint_plate(&gui, &b, 320., 240., hovered).is_none());
     gui.release_slider();
     gui.screen = Screen::VideoSettings;
@@ -1328,9 +1387,15 @@ fn title_options_hide_world_settings() {
 fn sliders_capture_drag() {
     let mut gui = Gui::new(true);
     gui.open_options();
+    gui.options_category(SOUNDS_TAB);
+    let slider = buttons(&gui, 320., 240.)
+        .into_iter()
+        .find(|button| button.action == Action::Change(Setting::Music))
+        .unwrap();
+    let [x, y, ..] = slider.rect;
     assert_eq!(
-        gui.click([9., 45.], (320, 240)),
-        Some(Action::SetSlider(crate::settings::Setting::Music, 0.))
+        gui.click([x + 4., y + 10.], (320, 240)),
+        Some(Action::SetSlider(Setting::Music, 0.))
     );
     assert!(gui.drag_slider([400., 200.], (320, 240)));
     assert_eq!(gui.options.music, 100);
@@ -1344,45 +1409,53 @@ fn sliders_capture_drag() {
 fn sensitivity_slider_uses_beta_gui_pixels() {
     let mut gui = Gui::new(true);
     gui.open_options();
+    gui.options_category(TOUCH_TAB);
     let size = (961, 721);
     let (scale, (w, h)) = gui_size(size);
     let slider = buttons(&gui, w, h)
         .into_iter()
-        .find(|button| button.action == Action::Change(Setting::Sensitivity))
+        .find(|button| button.action == Action::Change(Setting::TouchSensitivity))
         .unwrap();
     assert_eq!(scale, 3.);
-    assert_eq!(slider.rect, [165., 64., 150., 20.]);
+    let rect = slider.rect;
 
-    assert_eq!(gui.click([512., 190.], size), None);
-    let Some(Action::SetSlider(Setting::Sensitivity, value)) = gui.click([512.9, 191.9], size)
-    else {
+    // Just above the slider is the panel's header, not a control.
+    assert_eq!(
+        gui.click([(rect[0] + 4.) * scale, (rect[1] - 10.) * scale], size),
+        None
+    );
+    let Some(Action::SetSlider(Setting::TouchSensitivity, value)) = gui.click(
+        [(rect[0] + 4.) * scale + 0.9, (rect[1] + 10.) * scale + 0.9],
+        size,
+    ) else {
         panic!("the first row of the slider should accept the click");
     };
-    assert_eq!(value.to_bits(), 0x3c66c2b4);
-    gui.options.set_slider(Setting::Sensitivity, value);
+    assert_eq!(value, 0.);
+    gui.options.set_slider(Setting::TouchSensitivity, value);
     assert!(!gui.drag_slider([1000., 900.], size));
-    assert_eq!(gui.options.sensitivity, value);
-    gui.sample_sensitivity_drag([1000., 900.], size);
-    assert_eq!(gui.options.sensitivity, 1.);
+    gui.sample_sensitivity_drag([(rect[0] + 4. + 1000.) * scale, 900.], size);
+    assert_eq!(gui.options.touch_sensitivity, 1.);
     gui.sample_sensitivity_drag([0., -25.], size);
-    assert_eq!(gui.options.sensitivity, 0.);
-    assert!(!gui.release_slider(), "releasing sensitivity does not save");
+    assert_eq!(gui.options.touch_sensitivity, 0.);
+    assert!(
+        !gui.release_slider(),
+        "releasing camera drag sensitivity does not save"
+    );
     gui.sample_sensitivity_drag([1000., 900.], size);
-    assert_eq!(gui.options.sensitivity, 0.);
+    assert_eq!(gui.options.touch_sensitivity, 0.);
 
-    gui.options.set_slider(Setting::Sensitivity, 0.1234);
+    gui.options.set_slider(Setting::TouchSensitivity, 0.1234);
+    let knob = (rect[0] + (0.1234 * (rect[2] - 8.)).trunc()) * scale;
     let mesh = gui.build(size, [512., 200.], &[6; 256], None);
     assert!(mesh.vertices.iter().any(|vertex| {
-        vertex.position == [546., 192., 0.] && vertex.uv == [0., 66. / 256.] && vertex.mode == 4.
+        vertex.position == [knob, rect[1] * scale, 0.]
+            && vertex.uv == [0., 66. / 256.]
+            && vertex.mode == 4.
     }));
 
-    assert_eq!(
-        gui.click([512., 191.], size),
-        Some(Action::SetSlider(Setting::Sensitivity, value))
-    );
     gui.screen = Screen::Error;
     gui.sample_sensitivity_drag([1000., 900.], size);
-    assert_eq!(gui.options.sensitivity, 0.1234);
+    assert_eq!(gui.options.touch_sensitivity, 0.1234);
     assert!(gui.active_slider.is_none());
 }
 
@@ -1393,43 +1466,55 @@ fn video_settings_live_toggle() {
         let mut gui = Gui::new(true);
         gui.screen = parent;
         gui.open_options();
+        gui.options_category(VIDEO_TAB);
+        // Scroll the panel until the row is showing, then hand back its rectangle.
+        let rect = |gui: &mut Gui, action| {
+            for scroll in 0..=super::layout::options_row_count(gui) {
+                gui.options_scroll = scroll;
+                if let Some(button) = buttons(gui, 320., 240.)
+                    .into_iter()
+                    .find(|button| button.action == action)
+                {
+                    return button.rect;
+                }
+            }
+            panic!("{action:?} is not offered in the video category");
+        };
+        let click = |gui: &mut Gui, action| {
+            let [x, y, w, h] = rect(gui, action);
+            gui.click([x + w / 2., y + h / 2.], (320, 240))
+        };
         assert_eq!(
-            gui.click([80., 146.], (320, 240)),
-            Some(Action::VideoSettings)
-        );
-        gui.screen = Screen::VideoSettings;
-        assert_eq!(
-            gui.click([80., 132.], (320, 240)),
+            click(&mut gui, Action::ToggleSmoothLighting),
             Some(Action::ToggleSmoothLighting)
         );
         assert_eq!(
-            gui.click([240., 132.], (320, 240)),
+            click(&mut gui, Action::Change(Setting::Anaglyph)),
             Some(Action::Change(Setting::Anaglyph))
         );
         assert_eq!(
-            gui.click([80., 60.], (320, 240)),
+            click(&mut gui, Action::Change(Setting::Brightness)),
             Some(Action::SetSlider(Setting::Brightness, 0.5))
         );
         assert!(gui.release_slider());
         assert_eq!(
-            gui.click([80., 84.], (320, 240)),
+            click(&mut gui, Action::Change(Setting::SmoothZoom)),
             Some(Action::Change(Setting::SmoothZoom))
         );
+        let [x, y, ..] = rect(&mut gui, Action::Change(Setting::CloudHeight));
         assert_eq!(
-            gui.click([9., 36.], (320, 240)),
+            gui.click([x + 4., y + 10.], (320, 240)),
             Some(Action::SetSlider(Setting::CloudHeight, 0.))
         );
-        assert!(gui.drag_slider([400., 36.], (320, 240)));
+        assert!(gui.drag_slider([400., y + 10.], (320, 240)));
         assert_eq!(gui.options.cloud_height, 256);
-        assert!(gui.drag_slider([-10., 36.], (320, 240)));
+        assert!(gui.drag_slider([-10., y + 10.], (320, 240)));
         assert_eq!(gui.options.cloud_height, 108);
         assert!(gui.release_slider());
         assert_eq!(
-            gui.click([160., 228.], (320, 240)),
+            click(&mut gui, Action::SettingsDone),
             Some(Action::SettingsDone)
         );
-        gui.settings_back();
-        assert_eq!(gui.screen, Screen::Options);
         gui.settings_back();
         assert_eq!(gui.screen, parent);
     }
@@ -1530,7 +1615,8 @@ fn bindings_use_keyboard_names() {
 #[test]
 fn shaders_button_is_debug_only() {
     let mut gui = Gui::new(true);
-    gui.screen = Screen::VideoSettings;
+    gui.open_options();
+    gui.options_category(VIDEO_TAB);
     let controls = buttons(&gui, 320., 240.);
     assert_eq!(
         controls.iter().any(|b| b.label == "Shaders..."),
@@ -1539,9 +1625,9 @@ fn shaders_button_is_debug_only() {
     #[cfg(debug_assertions)]
     for parent in [Screen::Main, Screen::Pause] {
         gui.options_parent = parent;
-        gui.screen = Screen::VideoSettings;
-        let button = controls
-            .iter()
+        gui.options_category(VIDEO_TAB);
+        let button = buttons(&gui, 320., 240.)
+            .into_iter()
             .find(|b| b.action == Action::Shaders)
             .unwrap();
         assert_eq!(
@@ -1562,7 +1648,7 @@ fn shaders_button_is_debug_only() {
             }
         }
         gui.settings_back();
-        assert_eq!(gui.screen, Screen::VideoSettings);
+        assert_eq!(gui.screen, Screen::Options);
     }
 }
 
@@ -1675,4 +1761,55 @@ fn missing_textures_buttons_fit_and_offer_legacypack() {
             );
         }
     }
+}
+
+#[test]
+fn options_panel_drags_to_scroll() {
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::Performance;
+    let panel = super::layout::options_panel(320., 240.);
+    let point = [panel[0] + panel[2] / 2., panel[1] + panel[3] - 8.];
+    assert_eq!(gui.click(point, (320, 240)), None);
+    gui.drag([point[0], point[1] - 40.], (320, 240));
+    assert!(gui.options_scroll > 0, "a finger dragged up scrolls down");
+    let scrolled = gui.options_scroll;
+    gui.release();
+    gui.drag([point[0], point[1] - 80.], (320, 240));
+    assert_eq!(gui.options_scroll, scrolled, "the drag ended with the finger");
+}
+
+#[test]
+fn touch_layout_editor_moves_its_controls() {
+    let mut gui = Gui::new(true);
+    gui.screen = Screen::TouchLayout;
+    let size = (320, 240);
+    let rects = super::layout::editor_rects((320., 240.), &gui.options.touch_offsets());
+    let [x, y, width, height] = rects[0];
+    let grab = [x + width / 2., y + height / 2.];
+    assert_eq!(gui.click(grab, size), None);
+    assert!(gui.layout_drag.is_some());
+    gui.drag([grab[0] - 30., grab[1] - 20.], size);
+    assert_eq!(gui.options.touch_offsets()[0], [-30., -20.]);
+    gui.release();
+    assert!(gui.layout_drag.is_none());
+    // The control stays on screen when dragged past its edge.
+    let rects = super::layout::editor_rects((320., 240.), &gui.options.touch_offsets());
+    let [x, y, width, height] = rects[0];
+    gui.click([x + width / 2., y + height / 2.], size);
+    gui.drag([-500., -500.], size);
+    let moved = super::layout::editor_rects((320., 240.), &gui.options.touch_offsets());
+    assert_eq!(moved[0][0], 0.);
+    assert_eq!(moved[0][1], 18.);
+    // Reset is its own button below the controls.
+    let reset = buttons(&gui, 320., 240.)
+        .into_iter()
+        .find(|button| button.action == Action::TouchLayoutReset)
+        .unwrap();
+    assert_eq!(
+        gui.click(
+            [reset.rect[0] + reset.rect[2] / 2., reset.rect[1] + reset.rect[3] / 2.],
+            size
+        ),
+        Some(Action::TouchLayoutReset)
+    );
 }

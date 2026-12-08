@@ -87,6 +87,7 @@ package_apk() {
 
     echo "Packaging APK with $(basename "$build_tools") / $(basename "$platform")..."
     "$build_tools/aapt" package -f -M "$project_root/scripts/android/AndroidManifest.xml" \
+        -S "$project_root/scripts/android/res" \
         -I "$platform/android.jar" -F "$unsigned"
     (cd "$stage" && zip -q -X -r "$unsigned" lib)
 

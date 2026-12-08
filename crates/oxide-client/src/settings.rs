@@ -21,6 +21,11 @@ pub fn offline() -> bool {
 pub fn root() -> PathBuf {
     #[cfg(target_os = "android")]
     {
+        // Saves, texture packs and options live in the shared OxideLA folder when
+        // storage allows it, so they can be managed from a file manager.
+        if let Some(path) = crate::fs::android::user_data_path() {
+            return path;
+        }
         if let Some(path) = crate::fs::android::internal_data_path() {
             return path;
         }
@@ -87,6 +92,7 @@ pub enum Setting {
     Sound,
     InvertMouse,
     Sensitivity,
+    TouchSensitivity,
     Difficulty,
     Graphics,
     RenderDistance,
@@ -419,6 +425,11 @@ pub struct Settings {
     pub sound: u8,
     pub invert_mouse: bool,
     pub sensitivity: f32,
+    /// How far a drag on the right half of the screen turns the camera.
+    pub touch_sensitivity: f32,
+    /// Where the touch controls have been dragged to, in GUI pixels from their
+    /// usual places: six buttons, then the walk stick.
+    pub touch_layout: Vec<[f32; 2]>,
     pub difficulty: u8,
     pub fancy: bool,
     pub render_distance: u8,
@@ -543,6 +554,8 @@ impl Default for Settings {
             sound: 100,
             invert_mouse: false,
             sensitivity: 0.5,
+            touch_sensitivity: 0.4,
+            touch_layout: vec![[0.; 2]; 7],
             difficulty: 2,
             fancy: true,
             render_distance: 0,
@@ -561,7 +574,7 @@ impl Default for Settings {
             chat_width: 320,
             smooth_zoom: true,
             fullscreen: false,
-            vsync: true,
+            vsync: false,
             low_latency: true,
             frame_limit: 0,
             particles: 0,
@@ -663,6 +676,7 @@ impl Settings {
             Setting::Music => Some(f32::from(self.music) / 100.),
             Setting::Sound => Some(f32::from(self.sound) / 100.),
             Setting::Sensitivity => Some(self.sensitivity),
+            Setting::TouchSensitivity => Some(self.touch_sensitivity),
             Setting::ChatScale => Some(f32::from(self.chat_scale) / 100. - 0.5),
             Setting::ChatOpacity => Some(f32::from(self.chat_opacity) / 100.),
             Setting::ChatFocusedHeight => Some(f32::from(self.chat_focused_height - 20) / 160.),
@@ -688,6 +702,7 @@ impl Settings {
             Setting::Music => self.music = (value * 100.).round() as u8,
             Setting::Sound => self.sound = (value * 100.).round() as u8,
             Setting::Sensitivity => self.sensitivity = value,
+            Setting::TouchSensitivity => self.touch_sensitivity = value,
             Setting::ChatScale => self.chat_scale = 50 + (value * 100.).round() as u8,
             Setting::ChatOpacity => self.chat_opacity = (value * 100.).round() as u8,
             Setting::ChatFocusedHeight => {
@@ -728,6 +743,23 @@ impl Settings {
         // EntityRenderer.updateCameraAndRender: evaluate the cubic gain in float precision.
         let base = self.sensitivity * 0.6 + 0.2;
         f64::from(base * base * base * 8.)
+    }
+    pub fn touch_factor(&self) -> f64 {
+        let base = self.touch_sensitivity * 0.6 + 0.2;
+        f64::from(base * base * base * 8.)
+    }
+    /// One offset per touch control, padded or trimmed to the seven the layout has.
+    pub fn touch_offsets(&self) -> [[f32; 2]; 7] {
+        let mut offsets = [[0.; 2]; 7];
+        for (slot, offset) in offsets.iter_mut().zip(&self.touch_layout) {
+            if offset.iter().all(|value| value.is_finite()) {
+                *slot = offset.map(|value| value.clamp(-2000., 2000.));
+            }
+        }
+        offsets
+    }
+    pub fn reset_touch_layout(&mut self) {
+        self.touch_layout = vec![[0.; 2]; 7];
     }
     pub fn label(&self, setting: Setting) -> String {
         use Setting::*;
@@ -821,6 +853,10 @@ impl Settings {
                 1. => "Sensitivity: HYPERSPEED!!!".into(),
                 value => format!("Sensitivity: {}%", (value * 200.) as u32),
             },
+            TouchSensitivity => format!(
+                "Camera Drag Sensibility: {}",
+                (self.touch_sensitivity * 100.).round() / 100.
+            ),
             Difficulty => format!(
                 "Difficulty: {}",
                 ["Peaceful", "Easy", "Normal", "Hard"][self.difficulty as usize]
@@ -994,7 +1030,7 @@ impl Settings {
                 }
             }
             InvertMouse => self.invert_mouse = !self.invert_mouse,
-            Sensitivity => {}
+            Sensitivity | TouchSensitivity => {}
             Difficulty => self.difficulty = (self.difficulty + 1) % 4,
             Graphics => self.fancy = !self.fancy,
             RenderDistance => self.render_distance = (self.render_distance + 1) % 4,
@@ -1160,6 +1196,25 @@ impl Settings {
         }
         number!(music, 100);
         number!(sound, 100);
+        if let Some(value) = values
+            .get("touch_sensitivity")
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+        {
+            s.touch_sensitivity = value.clamp(0., 1.);
+        }
+        if let Some(value) = values.get("touch_layout") {
+            if let Ok(offsets) = serde_json::from_str::<Vec<[f32; 2]>>(value) {
+                s.touch_layout = offsets
+                    .into_iter()
+                    .take(7)
+                    .map(|offset| {
+                        offset.map(|v| if v.is_finite() { v.clamp(-2000., 2000.) } else { 0. })
+                    })
+                    .collect();
+                s.touch_layout.resize(7, [0.; 2]);
+            }
+        }
         if let Some(value) = values
             .get("mouse_sensitivity")
             .and_then(|v| v.parse::<f32>().ok())
@@ -1367,6 +1422,11 @@ impl Settings {
         values.remove("hydra_flight_bindings");
         values.remove("sensitivity");
         values.insert("mouse_sensitivity".into(), self.sensitivity.to_string());
+        values.insert("touch_sensitivity".into(), self.touch_sensitivity.to_string());
+        values.insert(
+            "touch_layout".into(),
+            serde_json::to_string(&self.touch_offsets()).unwrap_or_else(|_| "[]".into()),
+        );
         values.insert("oxide_flight_bindings".into(), "true".into());
         macro_rules! put {($($field:ident),*)=>{$(values.insert(stringify!($field).into(),self.$field.to_string());)*};}
         put!(

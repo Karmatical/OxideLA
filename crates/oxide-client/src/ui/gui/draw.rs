@@ -194,6 +194,7 @@ impl Gui {
                     | Screen::LogoText
                     | Screen::PetName
                     | Screen::Performance
+                    | Screen::TouchLayout
                     | Screen::Controls
             ) && self.options_parent == Screen::Main)
         {
@@ -220,6 +221,7 @@ impl Gui {
                 | Screen::LogoText
                 | Screen::PetName
                 | Screen::Performance
+                | Screen::TouchLayout
                 | Screen::Controls
                 | Screen::Statistics
                 | Screen::Achievements
@@ -271,12 +273,12 @@ impl Gui {
                 }
             }
             #[cfg(debug_assertions)]
-            Screen::Shaders => self.draw_shaders(b, w),
-            Screen::Options
-            | Screen::VideoSettings
+            Screen::Shaders => self.draw_shaders(b, w, h),
+            Screen::Options | Screen::Performance => self.draw_options(b, w, h),
+            Screen::TouchLayout => self.draw_touch_layout(b, w, h),
+            Screen::VideoSettings
             | Screen::MultiplayerSettings
             | Screen::OxideSettings
-            | Screen::Performance
             | Screen::Controls => self.draw_settings(b, w, h),
             // GuiSelectWorld.
             Screen::Singleplayer => self.draw_world_list(b, w, h),
@@ -414,7 +416,7 @@ impl Gui {
             vertex.position[0] = ((w / 2.).floor() + 90.) * b.scale + x * cos - y * sin;
             vertex.position[1] = 70. * b.scale + x * sin + y * cos;
         }
-        let version = concat!("[OxideLA] v", env!("CARGO_PKG_VERSION"));
+        let version = concat!("[OxideLA] v", env!("CARGO_PKG_VERSION"), " - LA (", env!("LA_VERSION"), ")");
         let copyright = "Not affiliated with Mojang AB";
         b.text("Minecraft Beta 1.7.3", 2., 2., [0.5; 3]);
         b.text(version, 2., h - 10., [0.5; 3]);
@@ -808,34 +810,109 @@ impl Gui {
     }
 
     #[cfg(debug_assertions)]
-    fn draw_shaders(&self, b: &mut Builder<'_>, w: f32) {
-        b.center("Shaders (Debug)", w / 2., 20., [1.; 3]);
-        b.center(
-            "Preview passes; full packs are incomplete",
-            w / 2.,
-            36.,
-            [0.85, 0.75, 0.4],
-        );
+    fn draw_shaders(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        self.draw_options_frame(b, w, h);
+        let [x, y, width, _] = layout::options_panel(w, h);
+        let shown = layout::options_visible_rows(h).min(self.debug_shaders.entries.len());
+        let footer = y + 30. + shown.max(1) as f32 * 24. + 2.;
         let active = self
             .debug_shaders
             .active
             .as_ref()
             .map_or("Off", |entry| entry.name.as_str());
-        b.center(
-            &fit(&format!("Preview: {active}"), b, w - 20.),
-            w / 2.,
-            52.,
+        b.text(
+            &fit(&format!("Preview: {active}"), b, width - 12.),
+            x + 6.,
+            footer,
             [0.75; 3],
         );
-        for (line, text) in wrap(&self.debug_shaders.notice, b, w - 20.)
+        for (line, text) in wrap(&self.debug_shaders.notice, b, width - 12.)
             .iter()
             .take(2)
             .enumerate()
         {
-            b.center(text, w / 2., 68. + line as f32 * 9., [0.75; 3]);
+            b.text(text, x + 6., footer + 12. + line as f32 * 9., [0.75; 3]);
         }
         if self.debug_shaders.entries.is_empty() {
-            b.center("No files in shaderpacks", w / 2., 100., [0.75; 3]);
+            b.text("No files in shaderpacks", x + 6., footer + 34., [0.75; 3]);
+        }
+    }
+
+    /// The two columns shared by Options and its subcategories.
+    fn draw_options_frame(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        let [nx, ny, nw, nh] = layout::options_nav(w, h);
+        let [px, py, pw, ph] = layout::options_panel(w, h);
+        b.solid([nx, ny, nw, nh], [0.10, 0.11, 0.13]);
+        b.solid([px, py, pw, ph], [0.16, 0.17, 0.20]);
+        b.solid([nx, ny, nw, 1.], [0.45, 0.47, 0.52]);
+        b.solid([px, py, pw, 1.], [0.45, 0.47, 0.52]);
+        let title = "Options";
+        b.text(
+            title,
+            nx + (nw / 2.).floor() - (b.width(title) / 2.).floor(),
+            ny + 9.,
+            [1.; 3],
+        );
+        // The header above the rows: the category's name, or the subcategory's Back button.
+        if self.screen == Screen::Options {
+            let name = OPTIONS_TABS[self.options_tab.min(OPTIONS_TABS.len() - 1)];
+            b.text(name, px + 6., py + 9., [1., 0.9, 0.55]);
+        }
+        let rows = layout::options_row_count(self);
+        let visible = layout::options_visible_rows(h);
+        if rows > visible {
+            let track = (ph - 36.).max(1.);
+            let thumb = (track * visible as f32 / rows as f32).max(8.);
+            let max_scroll = rows - visible;
+            let top = py + 30.
+                + (track - thumb) * self.options_scroll.min(max_scroll) as f32
+                    / max_scroll.max(1) as f32;
+            b.solid([px + pw - 5., py + 30., 2., track], [0.25; 3]);
+            b.solid([px + pw - 5., top, 2., thumb], [0.7; 3]);
+        }
+    }
+
+    fn draw_options(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        self.draw_options_frame(b, w, h);
+        if self.screen != Screen::Performance {
+            return;
+        }
+        let [x, y, ..] = layout::options_panel(w, h);
+        for (row, notice) in self.performance_notices().into_iter().flatten().enumerate() {
+            b.text(notice, x + 6., y + 30. + row as f32 * 9., [0.75; 3]);
+        }
+    }
+
+    fn draw_touch_layout(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        b.center("Change Layout", w / 2., 14., [1.; 3]);
+        b.center(
+            "Drag each control where you want it in the game",
+            w / 2.,
+            26.,
+            [0.75; 3],
+        );
+        let rects = layout::editor_rects((w, h), &self.options.touch_offsets());
+        for (index, (label, rect)) in layout::EDITOR_CONTROLS
+            .iter()
+            .zip(rects)
+            .enumerate()
+        {
+            let lit = self.layout_drag.is_some_and(|(drag, _)| drag == index);
+            let [x, y, width, height] = rect;
+            b.alpha(
+                [x, y, width, height],
+                if lit { [0.55; 3] } else { [0.; 3] },
+                if lit { 0.55 } else { 0.35 },
+            );
+            for edge in [
+                [x, y, width, 1.],
+                [x, y + height - 1., width, 1.],
+                [x, y, 1., height],
+                [x + width - 1., y, 1., height],
+            ] {
+                b.alpha(edge, [1.; 3], 0.5);
+            }
+            b.center(label, x + width / 2., y + height / 2. - 4., [1.; 3]);
         }
     }
 
@@ -1082,7 +1159,10 @@ impl Gui {
             } else {
                 None
             };
-            let mouse = if button.action == Action::Change(Setting::Sensitivity) {
+            let mouse = if matches!(
+                button.action,
+                Action::Change(Setting::Sensitivity | Setting::TouchSensitivity)
+            ) {
                 sensitivity_mouse
             } else {
                 mouse

@@ -663,13 +663,33 @@ impl Atlas {
         })
     }
 
-    /// Android has no downloaded default pack: start from the preview atlas.
+    /// Android ships the default texture pack inside the APK (assets/textures.zip),
+    /// so the game can start with full textures and no network access.
     #[cfg(target_os = "android")]
     fn base() -> Self {
+        Self::bundled_default_pack().unwrap_or_else(|error| {
+            eprintln!("Default textures unavailable: {error:#}");
+            let mut atlas = Self::preview();
+            atlas.source = "no textures (android)".into();
+            atlas.missing_textures = true;
+            atlas
+        })
+    }
+
+    #[cfg(target_os = "android")]
+    fn bundled_default_pack() -> Result<Self> {
+        use std::io::Cursor;
+        let bytes = include_bytes!("../../../assets/textures.zip");
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+            .context("Invalid bundled default textures archive")?;
         let mut atlas = Self::preview();
-        atlas.source = "no textures (android)".into();
-        atlas.missing_textures = true;
-        atlas
+        let (terrain, _) = atlas.apply_images(|name| read_archive_image(&mut archive, name))?;
+        ensure!(terrain, "The bundled default textures must include terrain.png");
+        atlas.source = "default textures (bundled)".into();
+        atlas.missing_textures = false;
+        atlas.normalize_skins();
+        atlas.ui.normalize();
+        Ok(atlas)
     }
 
     // Never part of the web build, which reads the player's own jar.

@@ -57,7 +57,7 @@ struct Layout {
 const STICK_RADIUS: f32 = 48.;
 
 impl Layout {
-    fn new(size: (u32, u32), unit: f32, container: bool) -> Self {
+    fn new(size: (u32, u32), unit: f32, container: bool, offsets: &[[f32; 2]]) -> Self {
         let (width, height) = (size.0 as f32, size.1 as f32);
         let (scale, (gui_width, gui_height)) = hud::gui_size(size);
         let hotbar = [
@@ -85,12 +85,36 @@ impl Layout {
                 ),
             ]);
         }
+        let mut stick_home = [edge + (STICK_RADIUS + 16.) * unit, floor - 64. * unit];
+        // The editor saves offsets in GUI pixels, the same units the menus draw in.
+        let shift = |rect: &mut [f32; 4], offset: Option<[f32; 2]>| {
+            if let Some([dx, dy]) = offset {
+                rect[0] += dx * scale;
+                rect[1] += dy * scale;
+            }
+        };
+        // The editor indexes Jump, Sneak, Mine, Use, Inventory, Pause, then the stick.
+        for (button, rect) in buttons.iter_mut() {
+            let index = match button {
+                Button::Jump => 0,
+                Button::Sneak => 1,
+                Button::Mine => 2,
+                Button::Use => 3,
+                Button::Inventory => 4,
+                Button::Pause => 5,
+            };
+            shift(rect, offsets.get(index).copied());
+        }
+        if let Some([dx, dy]) = offsets.get(6).copied() {
+            stick_home[0] += dx * scale;
+            stick_home[1] += dy * scale;
+        }
         Self {
             unit,
             width,
             buttons,
             hotbar,
-            stick_home: [edge + (STICK_RADIUS + 16.) * unit, floor - 64. * unit],
+            stick_home,
         }
     }
 
@@ -132,6 +156,7 @@ impl App {
             (size.width, size.height),
             self.canvas_pixels_per_css(),
             container,
+            &self.gui.options.touch_offsets(),
         )
     }
 
@@ -229,14 +254,8 @@ impl App {
                 let (dx, dy) = ((to[0] - last[0]) / unit, (to[1] - last[1]) / unit);
                 *last = to;
                 if self.touch_in_game() && self.captured {
-                    let factor = self.gui.options.mouse_factor();
-                    let invert = if self.gui.options.invert_mouse {
-                        -1.
-                    } else {
-                        1.
-                    };
-                    self.camera
-                        .look(f64::from(dx) * factor, f64::from(dy) * factor * invert);
+                    let factor = self.gui.options.touch_factor();
+                    self.camera.look(f64::from(dx) * factor, f64::from(dy) * factor);
                 }
             }
             Some(Finger::Pointer) => self.cursor_moved(to.map(f64::from).into()),

@@ -48,6 +48,7 @@ fn build_identity() {
         .map(|status| if status.is_empty() { "false" } else { "true" });
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let env = |key: &str| std::env::var(key).unwrap_or_else(|_| "unknown".into());
+    println!("cargo:rustc-env=LA_VERSION=0.2.0");
     for (key, value) in [
         (
             "OXIDE_GIT_REVISION",

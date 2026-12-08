@@ -554,7 +554,8 @@ fn options_round_trip_and_invalid_values() -> Result<()> {
     let mut s = Settings::load(&p);
     assert_eq!(s.cloud_height, 108);
     assert!(!s.smooth_lighting);
-    assert!(s.vsync);
+    // Not a boolean: the option keeps its default, and VSync starts off.
+    assert!(!s.vsync);
     assert!(s.debug_watermark);
     assert_eq!(s.particles, 2);
     assert_eq!(s.chunk_uploads, 1);
