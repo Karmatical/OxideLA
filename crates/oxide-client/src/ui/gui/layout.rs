@@ -560,6 +560,7 @@ fn options_rows(gui: &Gui) -> Vec<(String, Action)> {
                 add_setting(&mut rows, gui, Setting::SmoothLighting);
                 add_setting(&mut rows, gui, Setting::Anaglyph);
                 add_setting(&mut rows, gui, Setting::ViewBobbing);
+                add_setting(&mut rows, gui, Setting::InvertScreen);
             }
             OXIDE_TAB => {
                 for setting in Setting::OXIDE {

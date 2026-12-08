@@ -112,6 +112,7 @@ pub enum Setting {
     SmoothZoom,
     Fullscreen,
     VSync,
+    InvertScreen,
     LowLatency,
     FrameLimit,
     Particles,
@@ -449,6 +450,7 @@ pub struct Settings {
     pub smooth_zoom: bool,
     pub fullscreen: bool,
     pub vsync: bool,
+    pub invert_screen: bool,
     /// One queued frame instead of two: less input lag, less CPU/GPU overlap.
     pub low_latency: bool,
     pub frame_limit: u16,
@@ -575,6 +577,7 @@ impl Default for Settings {
             smooth_zoom: true,
             fullscreen: false,
             vsync: false,
+            invert_screen: false,
             low_latency: true,
             frame_limit: 0,
             particles: 0,
@@ -916,6 +919,7 @@ impl Settings {
             SmoothZoom => format!("Smooth Zoom: {}", on(self.smooth_zoom)),
             Fullscreen => format!("Fullscreen: {}", on(self.fullscreen)),
             VSync => format!("VSync: {}", on(self.vsync)),
+            InvertScreen => format!("Invert Screen: {}", on(self.invert_screen)),
             LowLatency => format!("Low Latency: {}", on(self.low_latency)),
             FrameLimit => format!(
                 "Max FPS: {}",
@@ -1053,6 +1057,7 @@ impl Settings {
             SmoothZoom => self.smooth_zoom = !self.smooth_zoom,
             Fullscreen => self.fullscreen = !self.fullscreen,
             VSync => self.vsync = !self.vsync,
+            InvertScreen => self.invert_screen = !self.invert_screen,
             LowLatency => self.low_latency = !self.low_latency,
             FrameLimit => {
                 self.frame_limit = FRAME_LIMITS[(FRAME_LIMITS
@@ -1189,7 +1194,7 @@ impl Settings {
         }
         macro_rules! boolean {
             ($field:ident,$key:expr) => {
-                if let Some(v) = values.get($key).and_then(|v| v.parse().ok()) {
+                if let Some(v) = values.get($key).and_then(|v| v.trim().parse().ok()) {
                     s.$field = v;
                 }
             };
@@ -1327,6 +1332,7 @@ impl Settings {
         boolean!(view_bobbing, "view_bobbing");
         boolean!(fullscreen, "fullscreen");
         boolean!(vsync, "vsync");
+        boolean!(invert_screen, "invert_screen");
         boolean!(low_latency, "low_latency");
         boolean!(animations, "animations");
         boolean!(frustum_culling, "frustum_culling");
@@ -1451,6 +1457,7 @@ impl Settings {
             smooth_zoom,
             fullscreen,
             vsync,
+            invert_screen,
             low_latency,
             frame_limit,
             particles,

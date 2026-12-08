@@ -503,6 +503,7 @@ pub struct Renderer {
     _depth: wgpu::Texture,
     depth_view: wgpu::TextureView,
     render_scale: u8,
+    invert_screen: bool,
     scaled_scene: Option<ScaledScene>,
     size: (u32, u32),
     frustum: Option<Frustum>,
@@ -893,15 +894,10 @@ impl Renderer {
 
     pub fn set_render_scale(&mut self, percent: u8) {
         self.render_scale = percent;
-        // Android flips the whole frame in the upscale pass, so the offscreen
-        // target has to exist even at 100%.
-        if (percent == 100 && !cfg!(target_os = "android")) || self.anaglyph {
+        if percent == 100 && !self.invert_screen || self.anaglyph {
             self.scaled_scene = None;
             return;
         }
-        #[cfg(target_os = "android")]
-        let size = self.size;
-        #[cfg(not(target_os = "android"))]
         let size = {
             let scale = |dimension: u32| ((dimension * u32::from(percent)) / 100).max(1);
             (scale(self.size.0), scale(self.size.1))
@@ -932,6 +928,7 @@ impl Renderer {
         self.set_clouds(options.clouds);
         self.animations = options.animations;
         self.anaglyph = options.anaglyph;
+        self.invert_screen = options.invert_screen;
         self.set_render_scale(options.render_scale);
         if let (Some(surface), Some(config)) = (&self.surface, &mut self.config) {
             let mode = if options.vsync {

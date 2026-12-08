@@ -379,24 +379,27 @@ impl Renderer {
                 && !self.anaglyph
                 && (self.index_count > 0 || !self.chunks.is_empty())
         });
+        let mut scaled_output = false;
         #[cfg(debug_assertions)]
         if let Some(pipeline) = terrain_pipeline {
             pipeline.encode(self, encoder, view);
             self.encode_prism_world_additions(pipeline, encoder, view);
             self.encode_first_person_hand(encoder, view, &self.bindings, &self.depth_view);
         } else {
-            self.encode_native_scene(encoder, view);
+            scaled_output = self.encode_native_scene(encoder, view);
         }
         #[cfg(not(debug_assertions))]
-        self.encode_native_scene(encoder, view);
-        // On Android the upscale (which flips the frame) runs after the HUD so the
-        // menus and HUD are rotated with the world.
-        #[cfg(all(target_os = "android", not(debug_assertions)))]
-        let hud_view = self
-            .active_scaled_scene()
-            .map_or(view, |scene| &scene.color);
-        #[cfg(not(all(target_os = "android", not(debug_assertions))))]
-        let hud_view = view;
+        {
+            scaled_output = self.encode_native_scene(encoder, view);
+        }
+        // The offscreen upscale runs after the HUD so the menus and HUD are
+        // rotated with the world.
+        let hud_view = if scaled_output {
+            self.active_scaled_scene()
+                .map_or(view, |scene| &scene.color)
+        } else {
+            view
+        };
         if self.hud.count > 0 || self.crosshair.count > 0 {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("HUD"),
@@ -417,19 +420,23 @@ impl Renderer {
             pass.set_pipeline(&self.crosshair_pipeline);
             draw_dynamic(&mut pass, &self.crosshair);
         }
-        #[cfg(all(target_os = "android", not(debug_assertions)))]
-        if let Some(scaled) = self.active_scaled_scene() {
-            scaled.upscale(encoder, view);
+        if scaled_output {
+            if let Some(scaled) = self.active_scaled_scene() {
+                scaled.upscale(encoder, view, self.invert_screen);
+            }
         }
     }
 
-    fn encode_native_scene(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
+    /// Renders the scene, returning whether it went to the offscreen scaled
+    /// target (so the caller draws the HUD there and upscales afterwards).
+    fn encode_native_scene(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+    ) -> bool {
         if let Some(scaled) = self.active_scaled_scene() {
             self.encode_scene(encoder, &scaled.color, &self.bindings, &scaled.depth);
-            // Android defers the (flipping) upscale until after the HUD.
-            #[cfg(not(all(target_os = "android", not(debug_assertions))))]
-            scaled.upscale(encoder, view);
-            return;
+            return true;
         }
         #[cfg(debug_assertions)]
         let scene_view = self.prism_final.as_ref().map_or(view, |p| &p.scene);
@@ -484,6 +491,7 @@ impl Renderer {
         if let Some(pipeline) = debug_pipeline {
             pipeline.encode(encoder, view);
         }
+        false
     }
 
     pub fn draw(&mut self, camera: &Camera, log_timings: bool) -> Result<()> {

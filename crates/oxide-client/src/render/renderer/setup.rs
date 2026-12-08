@@ -536,6 +536,7 @@ impl Renderer {
             _depth: depth,
             depth_view,
             render_scale: 100,
+            invert_screen: false,
             scaled_scene: None,
             size,
             frustum: None,

@@ -19,7 +19,7 @@
             android:label="Oxide"
             android:icon="@mipmap/ic_launcher"
             android:exported="true"
-            android:screenOrientation="landscape"
+            android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|keyboardHidden|screenSize">
             <meta-data android:name="android.app.lib_name" android:value="main" />
             <intent-filter>
