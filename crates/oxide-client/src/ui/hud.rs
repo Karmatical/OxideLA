@@ -787,6 +787,25 @@ impl Builder<'_> {
             [1.; 3],
         );
     }
+    /// A sprite from a named UI layer (`tile`), for the layers whose mode
+    /// number would run past the end of the array: sampling beyond the last
+    /// layer returns it on the Adreno 305, which put the title logo behind
+    /// the achievement frame. Mode 48 reads the layer literally.
+    pub fn sprite_layer(&mut self, rect: [f32; 4], source: [f32; 4], layer: u32) {
+        let [u, v, w, h] = source;
+        self.quad(
+            rect,
+            [
+                [u / 256., (v + h) / 256.],
+                [(u + w) / 256., (v + h) / 256.],
+                [(u + w) / 256., v / 256.],
+                [u / 256., v / 256.],
+            ],
+            48.,
+            layer,
+            [1.; 3],
+        );
+    }
     pub fn solid(&mut self, rect: [f32; 4], color: [f32; 3]) {
         self.quad(rect, [[0.; 2]; 4], 8., 0, color);
     }

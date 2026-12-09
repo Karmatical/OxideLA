@@ -6,16 +6,20 @@ use crate::mesh::{Mesh, Vertex};
 use std::collections::{BTreeMap, BTreeSet};
 use web_time::Instant;
 
-/// gui/background.png, achievement/bg.png and gui/slot.png as the shader knows them.
+/// gui/background.png as the shader knows it (mode = layer + 20), and the
+/// achievement frame and stats slot layers, named by index for mode 48:
+/// their modes (46/47) would sample past the last UI layer, which the
+/// Adreno 305 answers with that layer — the title logo.
 const DIRT: f32 = 24.;
-const FRAME: f32 = 46.;
-const SLOT: f32 = 47.;
+const FRAME_LAYER: u32 = 19;
+const SLOT_LAYER: u32 = 20;
 const GREY: [f32; 3] = [144. / 255.; 3];
 
 /// GuiSlot's shape: the list between `top` and `bottom`, rows `slot` high under a `header`.
 pub struct Layout {
     pub w: f32,
     pub h: f32,
+    pub offset: f32,
     pub top: f32,
     pub bottom: f32,
     pub slot: f32,
@@ -29,6 +33,7 @@ impl Layout {
         Self {
             w,
             h,
+            offset: 0.,
             top,
             bottom,
             slot,
@@ -36,17 +41,26 @@ impl Layout {
             count,
         }
     }
-    /// GuiWorldSlot.
+    /// GuiWorldSlot, in the div right of Choose World's separator: same 6px
+    /// insets as the Options panel, starting at its top (there is no header
+    /// above the cards) down to its bottom edge.
     pub fn worlds(w: f32, h: f32, count: usize) -> Self {
-        Self::new(w, h, 36., 0., count)
+        let nav_width = (w * 0.3).clamp(88., 112.);
+        let panel_left = 6. + nav_width + 6.;
+        let panel_width = (w - panel_left - 6.).max(100.);
+        let mut layout = Self::new(panel_width, h, 48., 0., count);
+        layout.offset = panel_left;
+        layout.top = 6.;
+        layout.bottom = h - 6.;
+        layout
     }
     pub fn texture_packs(w: f32, h: f32, count: usize) -> Self {
-        let mut layout = Self::new(w, h, 36., 0., count);
+        let mut layout = Self::new(w, h, 48., 0., count);
         layout.bottom = h - 51.;
         layout
     }
     fn middle(&self) -> f32 {
-        (self.w / 2.).floor()
+        (self.offset + self.w / 2.).floor()
     }
     fn content(&self) -> f32 {
         self.count as f32 * self.slot + self.header
@@ -73,7 +87,10 @@ impl Layout {
         let (x, y) = (p[0].floor(), p[1].floor());
         let down = y - self.top - self.header + self.bind(scrolled) as i32 as f32 - 4.;
         let row = (down / self.slot) as usize;
-        let across = x >= self.middle() - 110. && x <= self.middle() + 110.;
+        // The 220px card column centred on the (at most 224px) list column.
+        let card_left = self.offset + (self.w - self.w.min(224.)) / 2.;
+        let card_middle = card_left + self.w.min(224.) / 2.;
+        let across = x >= card_middle - 110. && x <= card_middle + 110.;
         (across && down >= 0. && row < self.count).then_some(row)
     }
 }
@@ -118,7 +135,7 @@ impl Slots {
             return Press::Header(x - (middle - 110.));
         }
         // On the scroll bar the thumb follows the pointer; elsewhere the list does.
-        let multiplier = if x >= middle + 124. && x <= middle + 130. {
+        let multiplier = if x >= middle + 120. && x <= middle + 132. {
             let track = l.bottom - l.top - l.thumb_length();
             -1. / (track / l.overrun().max(1.))
         } else {
@@ -230,8 +247,13 @@ fn list(
     draw: &mut Draw<'_>,
 ) {
     let scrolled = l.bind(scrolled) as i32 as f32;
-    let middle = l.middle();
-    dirt(b, [0., l.top, l.w, l.bottom - l.top], scrolled, 32. / 255.);
+    // Cards fill the div: inset 2px from its edges and no more, so the
+    // 220px card column is centred on a column at most 4px wider than it.
+    // No dirt of our own: the screen's dark dirt background shows through.
+    let column = l.w.min(224.);
+    let card_left = l.offset + (l.w - column) / 2.;
+    let middle = card_left + column / 2.;
+    let clip = [l.offset, l.top, l.w, l.bottom - l.top];
     let x = middle - 92. - 16.;
     let first = l.top + 4. - scrolled;
     if l.header > 0. {
@@ -241,27 +263,48 @@ fn list(
         let y = first + row as f32 * l.slot + l.header;
         let height = l.slot - 4.;
         if y <= l.bottom && y + height >= l.top {
+            let from = (b.mesh.vertices.len(), b.mesh.indices.len());
+            // No blue plate behind a card: only the selected card gets a
+            // highlight border, on the dirt background.
             if selected == Some(row) {
                 b.solid([middle - 110., y - 2., 220., height + 4.], [128. / 255.; 3]);
                 b.solid([middle - 109., y - 1., 218., height + 2.], [0.; 3]);
             }
             draw(b, Some(row), x, y);
+            // Clip what was just drawn to the div, so a card scrolling out
+            // stops cleanly at its edges instead of spilling over the title
+            // or the separator; nothing covers it any more.
+            let (cx, cy, cw, ch) = (clip[0], clip[1], clip[2], clip[3]);
+            clip_rect(
+                &mut b.mesh,
+                from,
+                [
+                    cx * b.scale,
+                    cy * b.scale,
+                    cw * b.scale,
+                    ch * b.scale,
+                ],
+            );
         }
     }
-    // The bands above and below hide whatever ran out of the list, under a 4 pixel shadow.
-    dirt(b, [0., 0., l.w, l.top], 0., 64. / 255.);
-    dirt(b, [0., l.bottom, l.w, l.h - l.bottom], 0., 64. / 255.);
-    fade(b, [0., l.top, l.w, 4.], 1., 0.);
-    fade(b, [0., l.bottom - 4., l.w, 4.], 0., 1.);
+    // No fade bands: cards scrolled out of the div simply stop at its edges
+    // (the clip below), with no shadow bar over the background.
     let overrun = l.overrun();
     if overrun > 0. {
         let length = l.thumb_length();
         let track = l.bottom - l.top - length;
         let y = ((scrolled * track / overrun) as i32 as f32 + l.top).max(l.top);
-        b.solid([middle + 124., l.top, 6., l.bottom - l.top], [0.; 3]);
-        b.solid([middle + 124., y, 6., length], [128. / 255.; 3]);
-        b.solid([middle + 124., y, 5., length - 1.], [192. / 255.; 3]);
+        let bar_left = (card_left + column - 16.).max(middle + 108.);
+        b.solid([bar_left, l.top, 12., l.bottom - l.top], [0.; 3]);
+        b.solid([bar_left, y, 12., length], [128. / 255.; 3]);
+        b.solid([bar_left, y, 10., length - 1.], [192. / 255.; 3]);
     }
+}
+
+/// A GuiSlot kept inside its div: what `list` drew since `from`, cut to `rect`
+/// (screen pixels) with the points on its edges kept at their positions.
+fn clip_rect(mesh: &mut Mesh, from: (usize, usize), rect: [f32; 4]) {
+    clip(mesh, from, rect);
 }
 
 /// A world in GuiSelectWorld's list: its name, and its folder, last play and size.
@@ -693,7 +736,7 @@ impl Stats {
         const COLUMNS: [f32; 3] = [115., 165., 215.];
         let slot = |b: &mut Builder<'_>, x: f32, y: f32, u: f32, v: f32| {
             // gui/slot.png is 128 pixels across.
-            b.sprite([x, y, 18., 18.], [u * 2., v * 2., 36., 36.], SLOT);
+            b.sprite_layer([x, y, 18., 18.], [u * 2., v * 2., 36., 36.], SLOT_LAYER);
         };
         let rows = self.rows();
         let (sorted, direction) = self.sort[self.tab];
@@ -952,10 +995,10 @@ impl Map {
                 0.3
             };
             let start = b.mesh.vertices.len();
-            b.sprite(
+            b.sprite_layer(
                 [x - 2., y - 2., 26., 26.],
                 [if special { 26. } else { 0. }, 202., 26., 26.],
-                FRAME,
+                FRAME_LAYER,
             );
             tint(b, start, [brightness; 3]);
             let start = b.mesh.vertices.len();
@@ -984,7 +1027,7 @@ impl Map {
             from,
             [view_x, view_y, 224., 155.].map(|v| v * b.scale),
         );
-        b.sprite([x0, y0, 256., 202.], [0., 0., 256., 202.], FRAME);
+        b.sprite_layer([x0, y0, 256., 202.], [0., 0., 256., 202.], FRAME_LAYER);
         pointed
     }
     /// What GuiAchievements draws over its button: the pointed achievement's note, and the

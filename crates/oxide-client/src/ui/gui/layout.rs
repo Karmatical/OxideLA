@@ -141,30 +141,24 @@ fn main_menu_buttons(add: &mut Add<'_>, w: f32, h: f32) {
     let x = w / 2. - 100.;
     let y = h / 4. + 48.;
     add(
-        [x, y, 200., 20.],
+        [x, y, 200., 24.],
         "Singleplayer",
         true,
         Action::Singleplayer,
     );
     add(
-        [x, y + 24., 200., 20.],
+        [x, y + 28., 200., 24.],
         "Multiplayer",
         true,
         Action::Multiplayer,
     );
     add(
-        [x, y + 48., 200., 20.],
+        [x, y + 56., 200., 24.],
         "Texture Packs",
         true,
         Action::TexturePacks,
     );
-    add([x, y + 84., 98., 20.], "Options...", true, Action::Options);
-    add(
-        [x + 102., y + 84., 98., 20.],
-        "Quit Game",
-        true,
-        Action::Quit,
-    );
+    add([x, y + 84., 200., 24.], "Options...", true, Action::Options);
 }
 
 fn credits_buttons(add: &mut Add<'_>, w: f32, h: f32) {
@@ -1038,44 +1032,25 @@ fn item_tabs_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     );
 }
 
+/// Choose World's sidebar, in Options' nav column: what the current world
+/// buttons do, set out like the category tabs (24px, 3px gaps, under the
+/// title), with Cancel where Options' Done sits, at the foot of the column.
 fn world_list_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
-    let (middle, chosen) = ((w / 2.).floor(), gui.selected.is_some());
+    let [x, y, width, height] = options_nav(w, h);
+    let chosen = gui.selected.is_some();
+    let btn_h = 24.;
+    let gap = 3.;
+    let mut row = y + 30.;
+    let mut add_action = |add: &mut Add<'_>, label: &str, enabled: bool, action: Action| {
+        add([x + 4., row, width - 8., btn_h], label, enabled, action);
+        row += btn_h + gap;
+    };
+    add_action(add, "Play Selected World", chosen, Action::PlayWorld);
+    add_action(add, "Create New World", true, Action::CreateWorld);
+    add_action(add, "Rename", chosen, Action::RenameWorld);
+    add_action(add, "Delete", chosen, Action::DeleteWorld);
     add(
-        [middle - 154., h - 52., 150., 20.],
-        "Play Selected World",
-        chosen,
-        Action::PlayWorld,
-    );
-    add(
-        [middle - 154., h - 28., 70., 20.],
-        "Rename",
-        chosen,
-        Action::RenameWorld,
-    );
-    add(
-        [middle - 74., h - 28., 70., 20.],
-        "Delete",
-        chosen,
-        Action::DeleteWorld,
-    );
-    add(
-        [middle + 4., h - 52., 150., 20.],
-        "Create New World",
-        true,
-        Action::CreateWorld,
-    );
-    add(
-        [middle + 4., h - 28., 72., 20.],
-        if gui.importing_world {
-            "Importing..."
-        } else {
-            "Import..."
-        },
-        !gui.importing_world,
-        Action::ImportWorld,
-    );
-    add(
-        [middle + 82., h - 28., 72., 20.],
+        [x + 4., y + height - 26., width - 8., 22.],
         "Cancel",
         true,
         Action::Main,
@@ -1085,13 +1060,7 @@ fn world_list_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
 fn texture_packs_buttons(add: &mut Add<'_>, w: f32, h: f32) {
     let middle = (w / 2.).floor();
     add(
-        [middle - 154., h - 48., 150., 20.],
-        "Open texture pack folder",
-        true,
-        Action::OpenPackFolder,
-    );
-    add(
-        [middle + 4., h - 48., 150., 20.],
+        [middle - 154., h - 48., 310., 24.],
         "Done",
         true,
         Action::PackDone,
@@ -1125,24 +1094,24 @@ fn missing_textures_buttons(add: &mut Add<'_>, w: f32, h: f32) {
 
 fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
     let screen = gui.screen;
-    let (left, top) = ((w / 2.).floor() - 100., (h / 4.).floor());
+    let (left, top) = ((w / 2.).floor() - 120., (h / 4.).floor());
     if screen == Screen::CreateWorld {
         add(
-            [left, top + 108., 200., 20.],
+            [left, top + 108., 240., 24.],
             "Create New World",
             !gui.world_name.is_empty(),
             Action::CreateConfirm,
         );
     } else {
         add(
-            [left, top + 108., 200., 20.],
+            [left, top + 108., 240., 24.],
             "Rename",
             !gui.world_name.trim().is_empty(),
             Action::RenameConfirm,
         );
     }
     add(
-        [left, top + 132., 200., 20.],
+        [left, top + 136., 240., 24.],
         "Cancel",
         true,
         Action::Singleplayer,
@@ -1150,15 +1119,20 @@ fn world_form_buttons(gui: &Gui, add: &mut Add<'_>, w: f32, h: f32) {
 }
 
 fn delete_world_buttons(add: &mut Add<'_>, w: f32, h: f32) {
-    let (left, top) = ((w / 2.).floor() - 155., (h / 6.).floor() + 96.);
+    // One over the other, centred and sized for touch, so a narrow screen
+    // never pushes either button off its edge.
+    let width = 220.;
+    let height = 32.;
+    let left = (w / 2.).floor() - width / 2.;
+    let top = (h / 6.).floor() + 96.;
     add(
-        [left, top, 150., 20.],
+        [left, top, width, height],
         "Delete",
         true,
         Action::DeleteConfirm,
     );
     add(
-        [left + 160., top, 150., 20.],
+        [left, top + height + 8., width, height],
         "Cancel",
         true,
         Action::Singleplayer,

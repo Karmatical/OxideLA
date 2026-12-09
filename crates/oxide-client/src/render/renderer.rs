@@ -1001,6 +1001,10 @@ impl Renderer {
         self.labels = DynamicMesh::default();
         self.label_background_count = 0;
         self.ghost_labels = DynamicMesh::default();
+        // The HUD buffer still holds the last screen built (menu or old world).
+        // Zero its count so no frame before build_ui can flash it while joining.
+        self.hud.count = 0;
+        self.crosshair.count = 0;
         self.local_look = None;
         self.sign_text.clear();
         self.visible_sign_text.clear();

@@ -320,11 +320,11 @@ impl Gui {
             }
         }
         if self.screen == Screen::CreateWorld {
-            let left = (w / 2.).floor() - 100.;
-            if inside(p, [left, 60., 200., 20.]) {
+            let left = (w / 2.).floor() - 120.;
+            if inside(p, [left, 60., 240., 24.]) {
                 self.focus(true);
             }
-            if inside(p, [left, 116., 200., 20.]) {
+            if inside(p, [left, 116., 240., 24.]) {
                 self.focus(false);
             }
         }

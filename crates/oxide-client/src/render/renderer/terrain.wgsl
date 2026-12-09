@@ -448,8 +448,17 @@ fn surface_color(in: VertexOut) -> vec4<f32> {
         color=ui_pixel(in.uv_sd.xy,23);
         if color.a<0.1 {discard;}
         return vec4(color.rgb*in.tint_hurt.xyz,color.a);
-    } else if m >= 20 {
+    } else if m == 48 {
+        // A UI layer named in the tile field, for the achievement frame and
+        // stats slots whose mode numbers would land past the array's end:
+        // the Adreno 305 answers an out-of-range layer with the last one,
+        // which is the title logo.
+        color=textureSampleLevel(ui_textures,atlas_sampler,in.uv_sd.xy,i32(in.tile)+1,0.0);
+        if color.a<0.1 {discard;}
+        return vec4(color.rgb*in.tint_hurt.xyz*in.uv_sd.z,color.a*in.uv_sd.z);
+    } else if m >= 20 && m != 48 {
         // GUI sprites: the dirt background (24), borders, icons and the logo halves.
+        // Anything at or past 49 is caught above or by the m>=64 hurt shift.
         color=textureSampleLevel(ui_textures,atlas_sampler,in.uv_sd.xy,m-20+1,0.0);
         if color.a<0.1 {discard;}
         return vec4(color.rgb*in.tint_hurt.xyz*in.uv_sd.z,color.a*in.uv_sd.z);

@@ -172,8 +172,20 @@ impl App {
     }
     pub(super) fn menu_action(&mut self, action: gui::Action, event_loop: &ActiveEventLoop) {
         self.gui.settings_error.clear();
+        #[cfg(target_os = "android")]
+        if self.gui.screen.accepts_text() {
+            crate::fs::android::show_soft_input();
+        } else {
+            crate::fs::android::hide_soft_input();
+        }
         if let Err(error) = self.handle_menu_action(action, event_loop) {
             self.gui.settings_error = format!("{error:#}");
+        }
+        #[cfg(target_os = "android")]
+        if self.gui.screen.accepts_text() {
+            crate::fs::android::show_soft_input();
+        } else {
+            crate::fs::android::hide_soft_input();
         }
     }
     pub(super) fn refresh_texture_packs(&mut self) -> Result<()> {

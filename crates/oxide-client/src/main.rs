@@ -177,6 +177,7 @@ fn main() {}
 #[unsafe(no_mangle)]
 pub fn android_main(app: AndroidApp) {
     crate::fs::android::init(&app);
+    crate::fs::android::hide_system_ui();
     let _ = run(Some(app));
 }
 

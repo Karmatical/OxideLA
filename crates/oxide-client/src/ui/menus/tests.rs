@@ -10,31 +10,34 @@ fn builder(widths: &[u8; 256]) -> Builder<'_> {
 
 #[test]
 fn list_centers_or_scrolls() {
-    // One world in a 240 high screen: 36 of content in a view of 140.
+    // The world list fills the Options panel on a 320x240 screen: panel at
+    // 108 wide 96 (nav 96 + insets), list 194 wide from the panel's top edge
+    // (no header), 48px cards. One card in a 224px view: content 48, overrun
+    // -176, bind -88.
     let l = Layout::worlds(320., 240., 1);
-    assert_eq!(l.bind(0.), -52.);
-    assert_eq!(l.row_at([160., 32. + 4. + 52. + 10.], 0.), Some(0));
-    assert_eq!(l.row_at([160., 40.], 0.), None);
+    assert_eq!(l.bind(0.), -88.);
+    assert_eq!(l.row_at([200., 6. + 4. + 88. + 10.], 0.), Some(0));
+    assert_eq!(l.row_at([200., 40.], 0.), None);
     assert_eq!(
         l.row_at([40., 100.], 0.),
         None,
         "outside the 220 wide column"
     );
     let l = Layout::worlds(320., 240., 10);
-    assert_eq!(l.bind(1000.), 360. - 140.);
+    assert_eq!(l.bind(1000.), 256.);
     let mut slots = Slots::default();
     assert!(matches!(
-        slots.press(&l, [160., 60.]),
+        slots.press(&l, [200., 46.]),
         Press::Slot(0, false)
     ));
-    assert!(matches!(slots.press(&l, [160., 60.]), Press::Slot(0, true)));
+    assert!(matches!(slots.press(&l, [200., 46.]), Press::Slot(0, true)));
     // Dragging the list up by 50 scrolls 50 on; dragging the thumb moves it faster.
     slots.drag(&l, 10.);
-    assert_eq!(slots.scrolled, 50.);
+    assert_eq!(slots.scrolled, 36.);
     slots.release();
-    slots.press(&l, [160. + 126., 60.]);
+    slots.press(&l, [l.middle() + 126., 60.]);
     slots.drag(&l, 70.);
-    assert!(slots.scrolled > 60.);
+    assert!(slots.scrolled > 36.);
 }
 
 #[test]
@@ -100,7 +103,12 @@ fn item_stats_sort_by_column() {
     let widths = [6; 256];
     let mut b = builder(&widths);
     stats.draw(&mut b, 320., 240., [0.; 2]);
-    assert!(b.mesh.vertices.iter().any(|v| v.mode == SLOT));
+    // The stats header slots name their layer in the tile field (mode 48).
+    assert!(b
+        .mesh
+        .vertices
+        .iter()
+        .any(|v| v.mode == 48. && v.tile == SLOT_LAYER));
 }
 
 #[test]

@@ -4,6 +4,10 @@ use super::*;
 
 impl App {
     pub(super) fn left_pressed(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        if self.gui.screen.accepts_text() {
+            crate::fs::android::show_soft_input();
+        }
         if self.gui.screen == gui::Screen::EmoteEditor {
             self.emote_editor_button(false, true);
             return;
@@ -280,8 +284,13 @@ impl App {
         event: winit::event::KeyEvent,
         event_loop: &ActiveEventLoop,
     ) {
-        let PhysicalKey::Code(key) = event.physical_key else {
-            return;
+        // Android's back button acts like Escape/Return.
+        let key = match event.physical_key {
+            PhysicalKey::Code(key) => key,
+            PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Android(4)) => {
+                KeyCode::Escape
+            }
+            _ => return,
         };
         if key == self.gui.options.bindings[settings::ZOOM_BINDING] && !event.repeat {
             // A partial trackpad notch belongs to the mode it started in.

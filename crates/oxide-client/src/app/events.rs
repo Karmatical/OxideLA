@@ -4,6 +4,8 @@ use super::*;
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        crate::fs::android::hide_system_ui();
         if let Err(error) = self.start(event_loop) {
             self.error = Some(error);
             event_loop.exit();
@@ -46,7 +48,15 @@ impl ApplicationHandler for App {
                 self.occluded = occluded;
                 self.resume_redraw(was_drawable);
             }
+            WindowEvent::Focused(true) => {
+                // Re-apply the immersive system-bar hide on (re)gaining focus,
+                // e.g. after the keyboard was shown or the app was resumed.
+                #[cfg(target_os = "android")]
+                crate::fs::android::hide_system_ui();
+            }
             WindowEvent::Focused(false) => {
+                #[cfg(target_os = "android")]
+                crate::fs::android::system_ui_may_show();
                 self.gui.release_server_scroll();
                 self.gui.release();
                 if self.gui.screen == gui::Screen::Game && self.captured {
@@ -128,6 +138,10 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // The soft keyboard resets the decor's system-ui visibility with no
+        // focus change; re-hide at most once a second (see android.rs).
+        #[cfg(target_os = "android")]
+        crate::fs::android::hide_system_ui_if_stale();
         self.update_pad(event_loop);
         #[cfg(target_arch = "wasm32")]
         {

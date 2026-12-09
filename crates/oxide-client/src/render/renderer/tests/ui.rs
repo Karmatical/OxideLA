@@ -4,7 +4,8 @@ use super::*;
 
 #[test]
 #[ignore = "GPU: captures original, custom PNG and editable stone title logos"]
-fn main_menu_logo_choices() -> Result<()> {
+fn main_menu_logo_choices() -> Result<()>
+{
     use crate::{
         gui::{Gui, Screen},
         settings::MenuLogo,

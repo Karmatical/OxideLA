@@ -1961,6 +1961,7 @@ dependencies = [
  "gilrs",
  "glam",
  "image",
+ "jni 0.22.4",
  "js-sys",
  "lewton",
  "objc2-game-controller",

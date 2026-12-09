@@ -13,7 +13,7 @@
          storage. Android 4 grants this at install time; later releases ignore it. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 
-    <application android:label="Oxide" android:icon="@mipmap/ic_launcher" android:hasCode="false">
+    <application android:label="Oxide" android:icon="@mipmap/ic_launcher" android:hasCode="false" android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
         <activity
             android:name="android.app.NativeActivity"
             android:label="Oxide"

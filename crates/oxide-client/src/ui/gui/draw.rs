@@ -18,6 +18,25 @@ impl Gui {
         };
         b.text(&shown, x + 4., y + 6., [224. / 255.; 3]);
     }
+    fn text_field_sized(&self, b: &mut Builder<'_>, x: f32, y: f32, text: &str, focused: bool, width: f32, height: f32) {
+        b.solid([x - 1., y - 1., width + 2., height + 2.], [160. / 255.; 3]);
+        b.solid([x, y, width, height], [0.; 3]);
+        // Characters that fit on one line (8px glyphs from x+4), minus the cursor.
+        let limit = ((width - 8.) / 8.).floor() as usize;
+        let shown = if focused {
+            self.shown_field(
+                text,
+                limit.saturating_sub(1),
+                (self.opened.elapsed().as_millis() / 300).is_multiple_of(2),
+            )
+        } else {
+            tail(text, limit)
+        };
+        // Single line, vertically centered in the box. The glyph row is 8px
+        // tall in a `height`-tall box; do not add the old `+6` baseline-ish
+        // fudge, which on taller boxes pushed text towards the far edge.
+        b.text(&shown, x + 4., y + (height - 8.) / 2., [224. / 255.; 3]);
+    }
     pub(super) fn draw_chat_input(&self, b: &mut Builder<'_>, w: f32, h: f32, show_cursor: bool) {
         let alpha = 128. / 255.;
         let color = [224. / 255.; 3];
@@ -679,13 +698,15 @@ impl Gui {
             "Rename World"
         };
         b.center(title, middle, (h / 4.).floor() - 60. + 20., [1.; 3]);
-        b.text("World Name", middle - 100., 47., label);
-        self.text_field(
+        b.text("World Name", middle - 120., 47., label);
+        self.text_field_sized(
             b,
-            middle - 100.,
+            middle - 120.,
             60.,
             &self.world_name,
             self.name_focus || !creating,
+            240.,
+            24.,
         );
         if creating {
             let folder = crate::singleplayer::folder_name(
@@ -698,9 +719,9 @@ impl Gui {
                 85.,
                 label,
             );
-            b.text("Seed for the World Generator", middle - 100., 104., label);
-            b.text("Leave blank for a random seed", middle - 100., 140., label);
-            self.text_field(b, middle - 100., 116., &self.world_seed, !self.name_focus);
+            b.text("Seed for the World Generator", middle - 120., 104., label);
+            b.text("Leave blank for a random seed", middle - 120., 140., label);
+            self.text_field_sized(b, middle - 120., 116., &self.world_seed, !self.name_focus, 240., 24.);
         }
     }
 
@@ -838,14 +859,12 @@ impl Gui {
         }
     }
 
-    /// The two columns shared by Options and its subcategories.
+    /// The Options frame, like Choose World's: no panel plates, just the
+    /// dirt background, the title, a vertical separator, and the rows.
     fn draw_options_frame(&self, b: &mut Builder<'_>, w: f32, h: f32) {
         let [nx, ny, nw, nh] = layout::options_nav(w, h);
         let [px, py, pw, ph] = layout::options_panel(w, h);
-        b.solid([nx, ny, nw, nh], [0.10, 0.11, 0.13]);
-        b.solid([px, py, pw, ph], [0.16, 0.17, 0.20]);
-        b.solid([nx, ny, nw, 1.], [0.45, 0.47, 0.52]);
-        b.solid([px, py, pw, 1.], [0.45, 0.47, 0.52]);
+        b.solid([px - 3., py, 1., nh], [0.45, 0.47, 0.52]);
         let title = "Options";
         b.text(
             title,
@@ -867,8 +886,8 @@ impl Gui {
             let top = py + 30.
                 + (track - thumb) * self.options_scroll.min(max_scroll) as f32
                     / max_scroll.max(1) as f32;
-            b.solid([px + pw - 5., py + 30., 2., track], [0.25; 3]);
-            b.solid([px + pw - 5., top, 2., thumb], [0.7; 3]);
+            b.solid([px + pw - 8., py + 30., 6., track], [0.25; 3]);
+            b.solid([px + pw - 8., top, 6., thumb], [0.7; 3]);
         }
     }
 
@@ -1014,24 +1033,31 @@ impl Gui {
     }
 
     fn draw_world_list(&self, b: &mut Builder<'_>, w: f32, h: f32) {
+        // Just the dark dirt background (draw_background already laid it), the
+        // title over the sidebar, the sidebar buttons under it, a vertical
+        // separator, and the card list div on the right. No plates, no bars.
+        let [nx, ny, nw, nh] = layout::options_nav(w, h);
+        let [px, py, pw, _] = layout::options_panel(w, h);
+        let title = "World Selection";
+        b.text(
+            title,
+            nx + (nw / 2.).floor() - (b.width(title) / 2.).floor(),
+            ny + 9.,
+            [1.; 3],
+        );
+        b.solid([px - 3., py, 1., nh], [0.45, 0.47, 0.52]);
         let l = crate::menus::Layout::worlds(w, h, self.world_rows.len());
         crate::menus::worlds(b, &l, self.list.scrolled, &self.world_rows, self.selected);
-        b.center("Select World", (w / 2.).floor(), 20., [1.; 3]);
         if !self.settings_error.is_empty() {
             b.center(&self.settings_error, w / 2., h - 64., [1., 0.4, 0.4]);
         }
+        let _ = pw;
     }
 
     fn draw_texture_packs(&self, b: &mut Builder<'_>, w: f32, h: f32) {
         let l = crate::menus::Layout::texture_packs(w, h, self.packs.len());
         crate::menus::texture_packs(b, &l, self.list.scrolled, &self.packs, self.selected);
         b.center("Select Texture Pack", (w / 2.).floor(), 16., [1.; 3]);
-        b.center(
-            "(Place texture pack files here)",
-            (w / 2.).floor() - 77.,
-            h - 26.,
-            [128. / 255.; 3],
-        );
         if !self.settings_error.is_empty() {
             b.center(&self.settings_error, w / 2., h - 12., [1., 0.4, 0.4]);
         }

@@ -647,7 +647,7 @@ fn draw_button(
     b.text(
         &button.label,
         x + (bw / 2.).floor() - (b.width(&button.label) / 2.).floor(),
-        y + 6.,
+        y + ((bh - 8.) / 2.).floor(),
         if !button.enabled {
             [160. / 255.; 3]
         } else if hover {

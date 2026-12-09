@@ -54,6 +54,10 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 ring = "0.17"
 arboard = { version = "3.7.0", default-features = false }
 
+# Android system UI / soft keyboard helpers use the JNI bridge.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.4"
+
 # Controllers (src/app/gamepad.rs).
 [target.'cfg(not(any(target_os = "macos", target_arch = "wasm32", target_os = "android")))'.dependencies]
 gilrs = "0.11.2"

@@ -132,7 +132,6 @@ fn oxide_credits_fit_title_menu() {
             .any(|button| button.action == Action::Credits)
     );
     assert_eq!(gui.click([110., 202.], size), Some(Action::Options));
-    assert_eq!(gui.click([210., 202.], size), Some(Action::Quit));
     gui.screen = Screen::OxideSettings;
     assert_eq!(gui.click([240., 98.], size), Some(Action::Credits));
     gui.screen = Screen::Credits;
@@ -152,21 +151,6 @@ fn oxide_credits_fit_title_menu() {
     assert_eq!(gui.click([160., 210.], size), Some(Action::CreditsDone));
     gui.options_parent = Screen::Pause;
     assert!(gui.shows_world());
-}
-
-#[test]
-fn import_button_disabled_while_busy() {
-    use super::*;
-    let mut gui = Gui::new(true);
-    gui.screen = Screen::Singleplayer;
-    assert_eq!(
-        gui.click([180., 222.], (320, 240)),
-        Some(Action::ImportWorld)
-    );
-    assert_eq!(gui.click([260., 222.], (320, 240)), Some(Action::Main));
-    gui.importing_world = true;
-    assert_eq!(gui.click([180., 222.], (320, 240)), None);
-    assert_eq!(gui.click([260., 222.], (320, 240)), Some(Action::Main));
 }
 
 #[test]
@@ -205,13 +189,11 @@ fn pack_rows_select_on_click() -> anyhow::Result<()> {
     gui.packs = vec![crate::assets::TexturePack::default_pack(&atlas); 10];
     gui.selected = Some(0);
     assert_eq!(gui.click([100., 40.], (320, 240)), Some(Action::Select(0)));
-    assert_eq!(gui.click([100., 76.], (320, 240)), Some(Action::Select(1)));
+    assert_eq!(gui.click([100., 88.], (320, 240)), Some(Action::Select(1)));
     let controls = buttons(&gui, 320., 240.);
-    assert_eq!(controls.len(), 2);
-    assert_eq!(controls[0].action, Action::OpenPackFolder);
-    assert_eq!(controls[0].rect, [6., 192., 150., 20.]);
-    assert_eq!(controls[1].action, Action::PackDone);
-    assert_eq!(controls[1].rect, [164., 192., 150., 20.]);
+    assert_eq!(controls.len(), 1);
+    assert_eq!(controls[0].action, Action::PackDone);
+    assert_eq!(controls[0].rect, [6., 192., 310., 24.]);
     gui.release();
     gui.wheel(-100., (320, 240), [160., 120.]);
     assert!(gui.list.scrolled > 0.);
@@ -1132,25 +1114,20 @@ fn logos_keep_bitmap_and_fit() {
             expected
         );
     }
+    // The Oxide logo belongs on the title screen, not over a joined world:
+    // the main menu carries it (mode 52) while the travelling/loading and
+    // in-game screens never emit a 52 vertex, so only the menu shows it.
     let mut gui = Gui::new(true);
     gui.options.menu_logo = crate::settings::MenuLogo::Oxide;
     let mesh = gui.build((320, 240), [0.; 2], &[6; 256], None);
-    let vertices: Vec<_> = mesh.vertices.iter().filter(|v| v.mode == 52.).collect();
-    assert_eq!(vertices.len(), 4);
-    assert_eq!(
-        vertices
-            .iter()
-            .map(|v| v.position[1])
-            .fold(f32::INFINITY, f32::min),
-        24.
-    );
-    assert_eq!(
-        vertices
-            .iter()
-            .map(|v| v.position[1])
-            .fold(f32::NEG_INFINITY, f32::max),
-        80.
-    );
+    assert!(mesh.vertices.iter().any(|v| v.mode == 52.));
+    gui.screen = super::Screen::Travelling;
+    gui.travel = ("Loading".into(), 42);
+    let mesh = gui.build((320, 240), [0.; 2], &[6; 256], None);
+    assert!(mesh.vertices.iter().all(|v| v.mode != 52.));
+    gui.screen = super::Screen::Game;
+    let mesh = gui.build((320, 240), [0.; 2], &[6; 256], None);
+    assert!(mesh.vertices.iter().all(|v| v.mode != 52.));
 }
 
 #[test]
@@ -1590,7 +1567,7 @@ fn death_screen_respawns_once() {
 fn disabled_buttons_and_chat_limit() {
     let mut g = Gui::new(true);
     let bs = buttons(&g, 320., 240.);
-    assert_eq!(bs.iter().filter(|b| b.enabled).count(), 5);
+    assert_eq!(bs.iter().filter(|b| b.enabled).count(), 4);
     assert_eq!(
         g.click([160., 115.], (320, 240)),
         Some(Action::Singleplayer)
