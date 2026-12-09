@@ -413,7 +413,15 @@ impl Gui {
                 classic_logo(b, w, &self.options.classic_logo_text)
             }
             crate::settings::MenuLogo::Oxide => {
-                b.sprite([(w - 168.) / 2., 24., 168., 56.], [0., 0., 256., 256.], 52.)
+                // The built-in art is 1024x560 and lives in the top 256x140 band
+                // of its UI layer; draw it at that ratio so it is not stretched.
+                let width = 160.;
+                let height = width * 140. / 256.;
+                b.sprite(
+                    [(w - width) / 2., 16., width, height],
+                    [0., 0., 256., 140.],
+                    52.,
+                )
             }
         }
         let millis = web_time::SystemTime::now()

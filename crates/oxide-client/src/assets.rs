@@ -71,12 +71,19 @@ impl Default for UiAssets {
         let oxide = image::load_from_memory(include_bytes!("../../../assets/oxide-logo.png"))
             .expect("built-in Oxide logo must be a valid PNG")
             .to_rgba8();
-        layers.push(image::imageops::resize(
+        // The title art is wider than it is tall (1024x560). Keep that aspect in
+        // the top band of the square UI layer instead of squashing it to 256x256;
+        // the menu samples the band and draws it at the same ratio.
+        let height = (oxide.height() * 256 / oxide.width()).max(1);
+        let logo = image::imageops::resize(
             &oxide,
             256,
-            256,
+            height,
             image::imageops::FilterType::Nearest,
-        ));
+        );
+        let mut layer = RgbaImage::new(256, 256);
+        image::imageops::overlay(&mut layer, &logo, 0, 0);
+        layers.push(layer);
         for slot in 0..9 {
             for y in 0..22 {
                 for x in 0..20 {
