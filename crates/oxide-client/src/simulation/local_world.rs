@@ -725,8 +725,12 @@ impl LocalWorld {
     /// Minecraft.runTick: World.updateEntities, then World.tick for the weather, sky, time and
     /// autosave, and scheduled and random ticks.
     pub(crate) fn tick(&mut self) -> Result<()> {
+        #[cfg(target_os = "android")]
+        let mut probe = crate::perf_probe::Probe::new();
         self.centre = current_chunk(self.player.feet);
         self.update_entities();
+        #[cfg(target_os = "android")]
+        probe.mark("entities");
         self.cheat_tick();
         self.tick_tiles();
         // World.updateWeather: the Nether has none.
@@ -751,7 +755,11 @@ impl LocalWorld {
             self.weather.thunder_time = 0;
             self.weather.thundering = false;
         }
+        #[cfg(target_os = "android")]
+        probe.mark("weather");
         self.spawn_mobs();
+        #[cfg(target_os = "android")]
+        probe.mark("spawn");
         // WorldProviderHell.calculateCelestialAngle is always midnight.
         self.sky_subtracted = if self.in_nether() {
             11
@@ -765,8 +773,12 @@ impl LocalWorld {
         {
             eprintln!("Autosave failed: {error:#}");
         }
+        #[cfg(target_os = "android")]
+        probe.mark("save");
         self.time = time;
         self.blocks(|b| b.run_ticks());
+        #[cfg(target_os = "android")]
+        probe.mark("run_ticks");
         let (centre, mut lcg) = (self.centre, self.lcg);
         // EntityLightningBolt sets fire only at difficulty Normal or Hard.
         let ignite = self.difficulty >= 2;
@@ -778,8 +790,12 @@ impl LocalWorld {
         self.cave = cave;
         self.entity_seeds = seeds;
         self.lcg = lcg;
+        #[cfg(target_os = "android")]
+        probe.mark("random_ticks");
         self.strikes.extend(bolts.iter().map(|b| (b.at, b.seed)));
         self.bolts.extend(bolts);
+        #[cfg(target_os = "android")]
+        probe.finish("tick");
         if std::mem::take(&mut self.travelling) {
             self.leave()?;
             let title = if self.in_nether() {

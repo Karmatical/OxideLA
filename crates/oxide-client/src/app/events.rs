@@ -219,6 +219,10 @@ impl ApplicationHandler for App {
         }
         self.gui.servers.poll();
         let update_started = Instant::now();
+        #[cfg(target_os = "android")]
+        let mut probe = crate::perf_probe::Probe::new();
+        #[cfg(target_os = "android")]
+        probe.mark("servers");
         if let Some(result) = self.saving.as_ref().and_then(|r| r.try_recv().ok()) {
             self.saving = None;
             match result {
@@ -248,6 +252,8 @@ impl ApplicationHandler for App {
                     | gui::Screen::Respawning
                     | gui::Screen::Sleep
             );
+        #[cfg(target_os = "android")]
+        probe.mark("saving");
         if let Some(server) = &mut self.local_server
             && let Err(e) = server.check().and_then(|_| server.set_paused(paused))
         {
@@ -256,6 +262,8 @@ impl ApplicationHandler for App {
             self.remote = None;
             self.gui.active_mesh_threads = None;
         }
+        #[cfg(target_os = "android")]
+        probe.mark("server_tick");
         if let Some(session) = &mut self.remote
             && session.is_local()
         {
@@ -269,6 +277,8 @@ impl ApplicationHandler for App {
                 options.local_chunk_limit(),
             );
         }
+        #[cfg(target_os = "android")]
+        probe.mark("session_view");
         self.effects.update_music(paused);
         if self.remote.is_some() && !paused {
             self.statistics
@@ -280,6 +290,8 @@ impl ApplicationHandler for App {
             }
             self.last_stat_save = Instant::now();
         }
+        #[cfg(target_os = "android")]
+        probe.mark("music_stats");
         if let Err(error) = self.poll_connect().and_then(|_| self.poll_remote()) {
             self.gui.error = format!("{error:#}");
             self.gui.screen = gui::Screen::Error;
@@ -301,6 +313,8 @@ impl ApplicationHandler for App {
             self.chunk_stream = None;
             self.gui.active_mesh_threads = None;
         }
+        #[cfg(target_os = "android")]
+        probe.mark("poll_remote");
         #[cfg(debug_assertions)]
         self.sync_debug_shaders();
         if !paused {
@@ -309,6 +323,8 @@ impl ApplicationHandler for App {
         } else {
             self.last_physics = Instant::now();
         }
+        #[cfg(target_os = "android")]
+        probe.mark("player");
         if self.benchmark.is_some() {
             self.drive_benchmark(event_loop);
         }
@@ -317,6 +333,8 @@ impl ApplicationHandler for App {
             event_loop.exit();
             return;
         }
+        #[cfg(target_os = "android")]
+        probe.mark("interactions");
         self.effects.listener(
             self.camera.precise_position(),
             self.camera.network_pose().yaw,
@@ -350,7 +368,11 @@ impl ApplicationHandler for App {
                 return;
             }
         }
+        #[cfg(target_os = "android")]
+        probe.mark("effects");
         self.update_cpu_ms = update_started.elapsed().as_secs_f64() * 1000.;
+        #[cfg(target_os = "android")]
+        probe.finish("update");
         let now = Instant::now();
         let mut due = self.last_stat_save + Duration::from_secs(10);
         if self.remote.is_some() || self.local_server.is_some() {
