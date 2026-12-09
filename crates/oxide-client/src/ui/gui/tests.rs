@@ -1120,7 +1120,18 @@ fn logos_keep_bitmap_and_fit() {
     let mut gui = Gui::new(true);
     gui.options.menu_logo = crate::settings::MenuLogo::Oxide;
     let mesh = gui.build((320, 240), [0.; 2], &[6; 256], None);
-    assert!(mesh.vertices.iter().any(|v| v.mode == 52.));
+    let logo: Vec<_> = mesh.vertices.iter().filter(|v| v.mode == 52.).collect();
+    assert!(!logo.is_empty());
+    // The new title art is 1024x560; the menu must draw it at that ratio
+    // rather than stretching it into the old 3:1 box.
+    let (min_x, max_x) = logo.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| {
+        (lo.min(v.position[0]), hi.max(v.position[0]))
+    });
+    let (min_y, max_y) = logo.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| {
+        (lo.min(v.position[1]), hi.max(v.position[1]))
+    });
+    let ratio = (max_x - min_x) / (max_y - min_y);
+    assert!((ratio - 1024. / 560.).abs() < 0.01, "logo aspect {ratio}");
     gui.screen = super::Screen::Travelling;
     gui.travel = ("Loading".into(), 42);
     let mesh = gui.build((320, 240), [0.; 2], &[6; 256], None);

@@ -25,8 +25,8 @@ fn main_menu_logo_choices() -> Result<()>
     let mut captures = Vec::new();
     for (choice, name) in [
         (MenuLogo::Original, "original"),
-        (MenuLogo::Classic, "classic-oxide"),
         (MenuLogo::Oxide, "oxide-png"),
+        (MenuLogo::Classic, "classic-oxide"),
     ] {
         gui.options.menu_logo = choice;
         renderer.replace_ui(
