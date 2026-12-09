@@ -517,10 +517,23 @@ fn asset_texture(
     label: &str,
     layers: &[image::RgbaImage],
 ) -> wgpu::Texture {
+    asset_texture_at(device, queue, label, layers, 0)
+}
+
+/// `leading` unused layers precede `layers` in the array. The UI textures pass 1:
+/// sampling layer 0 of the GL array returns black on the Adreno 305, which made
+/// button and slider faces (gui.png, layer 0) invisible on old Android devices.
+fn asset_texture_at(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    layers: &[image::RgbaImage],
+    leading: u32,
+) -> wgpu::Texture {
     let (width, height) = layers
         .first()
         .map_or((64, 64), image::RgbaImage::dimensions);
-    let layer_count = layers.len().max(1) as u32;
+    let layer_count = layers.len().max(1) as u32 + leading;
     // wgpu's GL backend infers cube textures from square arrays with a multiple of six layers.
     // These assets are sampled as 2D arrays, so leave one unused layer in that case.
     let extra_layer = width == height
@@ -552,7 +565,7 @@ fn asset_texture(
                 origin: wgpu::Origin3d {
                     x: 0,
                     y: 0,
-                    z: layer as u32,
+                    z: leading + layer as u32,
                 },
                 aspect: wgpu::TextureAspect::All,
             },
@@ -820,11 +833,12 @@ impl Renderer {
             "Classic entity skins",
             &atlas.skins,
         );
-        let ui = asset_texture(
+        let ui = asset_texture_at(
             &self.device,
             &self.queue,
             "Beta GUI, icons, items, font",
             &atlas.ui.layers,
+            1,
         );
         let layout = self.terrain_pipeline.get_bind_group_layout(0);
         let (paintings, particles) = sheet_textures(&self.device, &self.queue, atlas);

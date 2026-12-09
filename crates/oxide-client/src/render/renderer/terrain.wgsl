@@ -342,9 +342,11 @@ fn minimap_color(in: VertexOut) -> vec4<f32> {
 // skins and the sun/moon, cloud and rain layers are read through the sampler
 // at the centre of the texel the fetch would have used.
 fn ui_texel(pixel: vec2<i32>, layer: i32) -> vec4<f32> {
+    // The UI array carries one unused leading layer: sampling layer 0 returns
+    // black on the Adreno 305, which left button/slider faces (gui.png) invisible.
     let p = clamp(pixel, vec2<i32>(0), vec2<i32>(255));
     return textureSampleLevel(ui_textures, atlas_sampler,
-        (vec2<f32>(p) + vec2(0.5)) / f32(256u), layer, 0.0);
+        (vec2<f32>(p) + vec2(0.5)) / f32(256u), layer + 1, 0.0);
 }
 fn ui_pixel(uv: vec2<f32>, layer: i32) -> vec4<f32> {
     return ui_texel(vec2<i32>(floor(uv * f32(256u))), layer);
@@ -448,7 +450,7 @@ fn surface_color(in: VertexOut) -> vec4<f32> {
         return vec4(color.rgb*in.tint_hurt.xyz,color.a);
     } else if m >= 20 {
         // GUI sprites: the dirt background (24), borders, icons and the logo halves.
-        color=textureSampleLevel(ui_textures,atlas_sampler,in.uv_sd.xy,m-20,0.0);
+        color=textureSampleLevel(ui_textures,atlas_sampler,in.uv_sd.xy,m-20+1,0.0);
         if color.a<0.1 {discard;}
         return vec4(color.rgb*in.tint_hurt.xyz*in.uv_sd.z,color.a*in.uv_sd.z);
     } else if m == 11 {
@@ -470,7 +472,7 @@ fn surface_color(in: VertexOut) -> vec4<f32> {
         // Widgets (4-7 map to layer N-4) and the default font (13, layer 3).
         // Shade is 1 for sprites, so applying it only affects the fading font.
         let layer = select(m - 4, 3, m == 13);
-        color=textureSampleLevel(ui_textures,atlas_sampler,in.uv_sd.xy,layer,0.0);
+        color=textureSampleLevel(ui_textures,atlas_sampler,in.uv_sd.xy,layer+1,0.0);
         if color.a<0.1 { discard; }
         return vec4(color.rgb*in.tint_hurt.xyz*in.uv_sd.z,color.a*in.uv_sd.z);
     } else if m == 3 {

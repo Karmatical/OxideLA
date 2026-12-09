@@ -114,11 +114,12 @@ impl Renderer {
             std::slice::from_ref(&atlas.pixels),
         );
         let skins = asset_texture(&device, &queue, "Classic entity skins", &atlas.skins);
-        let ui_texture = asset_texture(
+        let ui_texture = asset_texture_at(
             &device,
             &queue,
             "Beta GUI, icons, items, font",
             &atlas.ui.layers,
+            1,
         );
         let (paintings, particles) = sheet_textures(&device, &queue, atlas);
         let player_textures = device.create_texture(&wgpu::TextureDescriptor {
